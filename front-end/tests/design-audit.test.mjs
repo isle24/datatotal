@@ -59,8 +59,8 @@ test("document head carries the branding the audit asks for", () => {
   assert.match(indexHtml, /<meta name="description" content="[^"]{40,}" \/>/);
   assert.match(indexHtml, /<meta name="theme-color" content="#f5f5f7"/);
   assert.match(indexHtml, /<link\n      rel="icon"\n      href="data:image\/svg\+xml,/);
-  assert.match(source, /<a v-if="!native" class="skip-link" href="#main">跳到主要内容<\/a>/);
-  assert.match(source, /<main class="main" id="main">/);
+  assert.match(source, /<a v-if="!native" class="skip-link" href="#main" @click\.prevent="mainPanel\?\.focus\(\)">跳到主要内容<\/a>/);
+  assert.match(source, /<main ref="mainPanel" class="main" id="main" tabindex="-1" :inert="overlayMenu">/);
 });
 
 test("accents stay disciplined: one brand accent, red reserved for alerts", () => {

@@ -44,7 +44,7 @@ _CONTAINER = {"type": "string", "maxLength": 64, "required": True,
               "description": "容器名或 ID（支持部分匹配）"}
 
 _SECRET_KEY_RE = re.compile(
-    r"(pass(word|wd)?|token|secret|api[_-]?key|authorization|credential|webhook|apikey)",
+    r"(pass(word|wd)?|token|secret|api[_-]?key|authorization|credential|webhook|apikey|cmdline|processkey)",
     re.IGNORECASE,
 )
 _LONG_TOKEN_RE = re.compile(r"\b[A-Za-z0-9_\-]{32,}\b")
@@ -221,7 +221,6 @@ def _tool_traffic_processes(args: Dict[str, Any], ctx: Any) -> dict:
                 "下载": format_bytes(row.get("rxBytes")),
                 "上传字节": int(row.get("txBytes") or 0),
                 "下载字节": int(row.get("rxBytes") or 0),
-                "命令": (row.get("cmdline") or "")[:120],
             }
             for row in ordered
         ],

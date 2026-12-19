@@ -1,6 +1,7 @@
 use crate::AppState;
 use serde_json::{json, Value};
 use tauri::{ipc::Channel, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use traffic_lens_core::{
     metrics::Snapshot,
@@ -28,6 +29,35 @@ pub async fn local_history(
             .lock()
             .unwrap()
             .history(start, end, &interface, bucket)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub async fn export_history_csv(app: tauri::AppHandle, csv: String) -> Result<bool> {
+    if csv.len() > 1_048_576 || !csv.starts_with("\u{feff}时间,") {
+        return Err("无效的流量明细".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(file) = app
+            .dialog()
+            .file()
+            .set_file_name("Traffic-Lens.csv")
+            .add_filter("CSV", &["csv"])
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = file.into_path().map_err(|_| "请选择本机文件".to_string())?;
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+        {
+            return Err("请使用 .csv 文件扩展名".into());
+        }
+        std::fs::write(path, csv).map_err(|e| format!("保存失败，{e}"))?;
+        Ok(true)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -77,16 +107,16 @@ pub fn save_profile(
     name: String,
     url: String,
 ) -> Result<Profile> {
-    if let Some(id) = &id {
-        state.nas.disconnect(id);
-        traffic_lens_core::nas::forget_password(id)?;
-    }
     state
         .monitor
         .store
         .lock()
         .unwrap()
-        .save_profile(id.as_deref(), &name, &url)
+        .save_profile(id.as_deref(), &name, &url, |id| {
+            traffic_lens_core::nas::forget_password(id)?;
+            state.nas.disconnect(id);
+            Ok(())
+        })
 }
 #[tauri::command]
 pub fn delete_profile(state: State<AppState>, id: String) -> Result<()> {

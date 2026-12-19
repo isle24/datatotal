@@ -23,7 +23,7 @@
           spellcheck="false"
           placeholder="搜索服务或页面，回车直达"
           aria-label="搜索服务或页面"
-          @keydown.enter.prevent="emit('submit')"
+          @keydown.enter="submit"
           @keydown.esc="query = ''"
         />
         <kbd v-if="!searching">/</kbd>
@@ -48,11 +48,13 @@
       <button v-else-if="!searching && !error" class="portal-add" type="button" @click="emit('navigate', 'navigation')"><Plus :size="16" />添加常用服务</button>
 
       <nav v-if="pages.length" class="portal-links" aria-label="快捷入口">
-        <button v-for="item in pages" :key="item.key" type="button" @click="emit('navigate', item.key)">{{ item.label }}</button>
+        <button v-for="item in pages" :key="item.key" type="button" @click="emit('navigate', item.key)">
+          <component :is="item.icon" :size="18" aria-hidden="true" />{{ item.label }}
+        </button>
       </nav>
       <div class="portal-hint">
         <span>按 <kbd>/</kbd> 搜索 ·</span>
-        <button type="button" :aria-expanded="menuOpen" @click="emit('toggle-menu')"><kbd>m</kbd> 打开全部页面</button>
+        <button type="button" :aria-expanded="menuOpen" @click="emit('toggle-menu')"><kbd>m</kbd> {{ menuOpen ? "收起菜单" : "全部页面" }}</button>
       </div>
     </div>
   </section>
@@ -67,6 +69,11 @@ defineProps({ status: String, fresh: Boolean, services: Array, pages: Array, err
 const emit = defineEmits(["navigate", "submit", "open-service", "toggle-menu"]);
 const query = defineModel("query", { type: String, required: true });
 const searchInput = ref(null);
+function submit(event) {
+  if (event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  emit("submit");
+}
 function focusSearch() { searchInput.value?.focus(); }
 defineExpose({ focusSearch });
 </script>

@@ -55,6 +55,23 @@ func (a *Aggregator) getOrCreateCounter(m map[string]*Counter, key string) *Coun
 }
 
 func (a *Aggregator) Record(event PacketEvent) {
+	// Build keys before taking the capture lock. Most processes have no detailed
+	// container metadata, so their process and connection keys are identical.
+	proc := ProcInfo{
+		PID:     getIntVal(event.Process, "pid"),
+		Name:    getStrVal(event.Process, "name"),
+		Cmdline: getStrVal(event.Process, "cmdline"),
+	}
+	container := containerFromMap(event.Process)
+	procKey := ProcessKeyFor(proc, container, false)
+	connProcKey := procKey
+	if container.Image != "" || container.LabelKey != "" || container.HostPort != 0 || container.Proto != "" {
+		connProcKey = ProcessKeyFor(proc, container, true)
+	}
+	portKey := event.Proto + ":" + itoa(event.Sport) + "->" + itoa(event.Dport)
+	connKey := event.Iface + "|" + event.Scope + "|" + event.Proto + "|" +
+		event.Src + "|" + event.Dst + "|" + connProcKey
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -72,27 +89,14 @@ func (a *Aggregator) Record(event PacketEvent) {
 	c.Add(event.Direction, weightedSize, weight)
 
 	// process totals
-	procKey := ProcessKeyFor(ProcInfo{
-		PID:     getIntVal(event.Process, "pid"),
-		Name:    getStrVal(event.Process, "name"),
-		Cmdline: getStrVal(event.Process, "cmdline"),
-	}, containerFromMap(event.Process), false)
 	pc := a.getOrCreateCounter(a.ProcessTotals, procKey)
 	pc.Add(event.Direction, weightedSize, weight)
 
 	// port totals
-	portKey := event.Proto + ":" + itoa(event.Sport) + "->" + itoa(event.Dport)
 	ppc := a.getOrCreateCounter(a.PortTotals, portKey)
 	ppc.Add(event.Direction, weightedSize, weight)
 
 	// connection totals
-	connProcKey := ProcessKeyFor(ProcInfo{
-		PID:     getIntVal(event.Process, "pid"),
-		Name:    getStrVal(event.Process, "name"),
-		Cmdline: getStrVal(event.Process, "cmdline"),
-	}, containerFromMap(event.Process), true)
-	connKey := event.Iface + "|" + event.Scope + "|" + event.Proto + "|" +
-		event.Src + "|" + event.Dst + "|" + connProcKey
 	cc := a.getOrCreateCounter(a.ConnTotals, connKey)
 	cc.Add(event.Direction, weightedSize, weight)
 
@@ -166,11 +170,15 @@ func (a *Aggregator) ProcessTotalsSnapshot() map[string]CounterData {
 }
 
 func (a *Aggregator) StartStage() {
+	a.ResetStage(true)
+}
+
+func (a *Aggregator) ResumeStage() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.StageStartedAt = float64(time.Now().UnixNano()) / 1e9
-	a.StageTotals = make(map[string]map[string]*Counter)
-	a.CalibratedStageTotals = make(map[string]map[string]*Counter)
+	if a.StageStartedAt == 0 {
+		a.StageStartedAt = float64(time.Now().UnixNano()) / 1e9
+	}
 	a.StagePaused = false
 }
 
@@ -363,8 +371,6 @@ func (a *Aggregator) DiffRates(prev, current map[string]InterfaceState, elapsed 
 
 func (a *Aggregator) ProcessRankFromEvents(startSec, endSec int64, limit int) []ProcessEntry {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-
 	merged := make(map[string]*Counter)
 	for bucket, processes := range a.ProcessRecent {
 		if bucket >= startSec && bucket <= endSec {
@@ -388,34 +394,33 @@ func (a *Aggregator) ProcessRankFromEvents(startSec, endSec int64, limit int) []
 		}
 	}
 
-	entries := make([]ProcessEntry, 0)
-	for key, counter := range merged {
+	a.mu.Unlock()
+
+	// Only decode the requested processes, outside the packet recording lock.
+	keys := make([]string, 0, len(merged))
+	for key := range merged {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		left, right := merged[keys[i]], merged[keys[j]]
+		l, r := left.RxBytes+left.TxBytes, right.RxBytes+right.TxBytes
+		if l == r {
+			return keys[i] < keys[j]
+		}
+		return l > r
+	})
+	if limit > 0 && len(keys) > limit {
+		keys = keys[:limit]
+	}
+	entries := make([]ProcessEntry, 0, len(keys))
+	for _, key := range keys {
 		proc := ParseProcessKey(key)
-		cd := counter.Snapshot()
+		cd := merged[key].Snapshot()
 		entries = append(entries, ProcessEntry{
-			PID:       proc.PID,
-			Name:      proc.Name,
-			Cmdline:   proc.Cmdline,
-			Container: proc.Container,
-			CounterData: CounterData{
-				RxBytes: cd.RxBytes, TxBytes: cd.TxBytes,
-				RxPackets: cd.RxPackets, TxPackets: cd.TxPackets,
-				FirstSeen: cd.FirstSeen, LastSeen: cd.LastSeen,
-			},
-			TotalBytes:      cd.RxBytes + cd.TxBytes,
+			PID: proc.PID, Name: proc.Name, Cmdline: proc.Cmdline, Container: proc.Container,
+			CounterData: cd, TotalBytes: cd.RxBytes + cd.TxBytes,
 			DurationSeconds: float64(max64(cd.LastSeen-cd.FirstSeen, 0)) / 1000.0,
 		})
-	}
-
-	for i := 0; i < len(entries); i++ {
-		for j := i + 1; j < len(entries); j++ {
-			if entries[j].TotalBytes > entries[i].TotalBytes {
-				entries[i], entries[j] = entries[j], entries[i]
-			}
-		}
-	}
-	if limit > 0 && len(entries) > limit {
-		entries = entries[:limit]
 	}
 	return entries
 }
@@ -444,43 +449,48 @@ func (a *Aggregator) Diagnostics() (CaptureDiagnostics, CacheDiagnostics) {
 }
 
 func (a *Aggregator) ConnectionEntries(activeSec, limit, offset int, filters ConnectionFilters) ([]ConnectionEntry, ConnectionPage, ConnectionSummary) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
 	if limit <= 0 {
 		limit = 120
 	}
-	if limit > 300 {
-		limit = 300
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit = min(300, limit)
+	offset = max(0, offset)
 	cutoff := time.Now().UnixMilli() - int64(activeSec)*1000
-	entries := make([]ConnectionEntry, 0)
-	summary := ConnectionSummary{}
+	type row struct {
+		key string
+		CounterData
+	}
+	// Copy only counters under the lock. Decoding every process and retaining a
+	// full ConnectionEntry per connection is expensive on busy hosts.
+	a.mu.Lock()
+	rows := make([]row, 0, len(a.ConnTotals))
 	for key, counter := range a.ConnTotals {
-		if counter.LastSeen < cutoff {
-			continue
+		if counter.LastSeen >= cutoff {
+			rows = append(rows, row{key, counter.Snapshot()})
 		}
-		item := ParseConnKey(key)
-		cd := counter.Snapshot()
-		item.RxBytes = cd.RxBytes
-		item.TxBytes = cd.TxBytes
-		item.TotalBytes = cd.RxBytes + cd.TxBytes
-		item.RxPackets = cd.RxPackets
-		item.TxPackets = cd.TxPackets
-		item.FirstSeen = float64(cd.FirstSeen) / 1000.0
-		item.LastSeen = float64(cd.LastSeen) / 1000.0
-		item.Duration = item.LastSeen - item.FirstSeen
-		item.Direction = "rx"
-		if item.TxBytes >= item.RxBytes {
-			item.Direction = "tx"
-		}
+	}
+	a.mu.Unlock()
+
+	summary := ConnectionSummary{}
+	filtered := rows[:0]
+	owners := make(map[string]map[string]interface{})
+	ownerMatch := make(map[string]bool)
+	owner := strings.ToLower(strings.TrimSpace(filters.Owner))
+	filters.Owner = ""
+	for _, r := range rows {
+		item, procKey := connectionFields(r.key, r.CounterData)
 		if !connectionMatches(item, filters) {
 			continue
 		}
-		entries = append(entries, item)
+		if owner != "" {
+			if _, ok := owners[procKey]; !ok {
+				owners[procKey] = connectionProcess(procKey)
+				ownerMatch[procKey] = matchesOwner(owners[procKey], owner)
+			}
+			if !ownerMatch[procKey] {
+				continue
+			}
+		}
+		filtered = append(filtered, r)
 		summary.Total++
 		if item.Scope == "lan" {
 			summary.LAN++
@@ -488,28 +498,29 @@ func (a *Aggregator) ConnectionEntries(activeSec, limit, offset int, filters Con
 			summary.WAN++
 		}
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].TotalBytes > entries[j].TotalBytes
+	sort.Slice(filtered, func(i, j int) bool {
+		left, right := filtered[i], filtered[j]
+		l, r := left.RxBytes+left.TxBytes, right.RxBytes+right.TxBytes
+		if l == r {
+			return left.key < right.key
+		}
+		return l > r
 	})
-	total := len(entries)
-	if offset > total {
-		offset = total
-	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
-	pageRows := entries[offset:end]
-	if pageRows == nil {
-		pageRows = []ConnectionEntry{}
-	}
-	pages := 1
-	if total > 0 {
-		pages = (total + limit - 1) / limit
+	total := len(filtered)
+	offset = min(offset, total)
+	end := min(offset+limit, total)
+	pageRows := make([]ConnectionEntry, 0, end-offset)
+	for _, r := range filtered[offset:end] {
+		item, procKey := connectionFields(r.key, r.CounterData)
+		if _, ok := owners[procKey]; !ok {
+			owners[procKey] = connectionProcess(procKey)
+		}
+		item.Process = owners[procKey]
+		pageRows = append(pageRows, item)
 	}
 	return pageRows, ConnectionPage{
 		Total: total, Limit: limit, Offset: offset,
-		Page: (offset / limit) + 1, Pages: pages,
+		Page: offset/limit + 1, Pages: max(1, (total+limit-1)/limit),
 	}, summary
 }
 
@@ -535,13 +546,8 @@ func connectionMatches(item ConnectionEntry, filters ConnectionFilters) bool {
 	if filters.MinDuration > 0 && int64(item.Duration) < filters.MinDuration {
 		return false
 	}
-	if filters.Owner != "" {
-		owner := strings.ToLower(filters.Owner)
-		name, _ := item.Process["name"].(string)
-		cmdline, _ := item.Process["cmdline"].(string)
-		if !strings.Contains(strings.ToLower(name+" "+cmdline), owner) {
-			return false
-		}
+	if filters.Owner != "" && !matchesOwner(item.Process, strings.ToLower(strings.TrimSpace(filters.Owner))) {
+		return false
 	}
 	if filters.Source != "" && !strings.Contains(strings.ToLower(item.Source), strings.ToLower(filters.Source)) {
 		return false
@@ -552,28 +558,43 @@ func connectionMatches(item ConnectionEntry, filters ConnectionFilters) bool {
 	return true
 }
 
-// ParseConnKey parses a connection store key into a ConnectionEntry (no counter values filled).
-func ParseConnKey(key string) ConnectionEntry {
-	parts := splitN(key, "|", 6)
-	ce := ConnectionEntry{
-		Proto: "unknown", Scope: "wan",
-		Process: map[string]interface{}{"pid": nil, "name": "unknown", "cmdline": ""},
+func connectionFields(key string, cd CounterData) (ConnectionEntry, string) {
+	var item ConnectionEntry
+	item.Iface, key, _ = strings.Cut(key, "|")
+	item.Scope, key, _ = strings.Cut(key, "|")
+	item.Proto, key, _ = strings.Cut(key, "|")
+	item.Source, key, _ = strings.Cut(key, "|")
+	item.Dest, key, _ = strings.Cut(key, "|")
+	item.RxBytes, item.TxBytes, item.TotalBytes = cd.RxBytes, cd.TxBytes, cd.RxBytes+cd.TxBytes
+	item.RxPackets, item.TxPackets = cd.RxPackets, cd.TxPackets
+	item.FirstSeen, item.LastSeen = float64(cd.FirstSeen)/1000, float64(cd.LastSeen)/1000
+	item.Duration = float64(cd.LastSeen-cd.FirstSeen) / 1000
+	item.Direction = "rx"
+	if item.TxBytes >= item.RxBytes {
+		item.Direction = "tx"
 	}
-	if len(parts) >= 5 {
-		ce.Iface = parts[0]
-		ce.Scope = parts[1]
-		ce.Proto = parts[2]
-		ce.Source = parts[3]
-		ce.Dest = parts[4]
+	return item, key
+}
+
+func matchesOwner(process map[string]interface{}, owner string) bool {
+	container, _ := process["container"].(map[string]interface{})
+	pid := ""
+	if id := getIntVal(process, "pid"); id > 0 {
+		pid = itoa(id)
 	}
-	if len(parts) >= 6 {
-		proc := ParseProcessKey(parts[5])
-		ce.Process = map[string]interface{}{
-			"pid": proc.PID, "name": proc.Name, "cmdline": proc.Cmdline,
-			"container": proc.Container,
-		}
+	text := strings.Join([]string{getStrVal(process, "name"), pid, getStrVal(process, "cmdline"),
+		getStrVal(container, "name"), getStrVal(container, "image"), getStrVal(container, "label")}, " ")
+	return strings.Contains(strings.ToLower(text), owner)
+}
+
+func connectionProcess(key string) map[string]interface{} {
+	if key == "" {
+		return map[string]interface{}{"pid": nil, "name": "unknown", "cmdline": ""}
 	}
-	return ce
+	proc := ParseProcessKey(key)
+	return map[string]interface{}{
+		"pid": proc.PID, "name": proc.Name, "cmdline": proc.Cmdline, "container": proc.Container,
+	}
 }
 
 // ProcessKeyFor encodes proc info as a base64url key (matches Python format).
@@ -582,9 +603,13 @@ func ProcessKeyFor(proc ProcInfo, container ContainerInfo, includeDetail bool) s
 	if !includeDetail {
 		ci = ContainerInfo{ID: container.ID, Name: container.Name, Label: container.Label}
 	}
-	payload, _ := json.Marshal(map[string]interface{}{
-		"pid": proc.PID, "name": proc.Name, "cmdline": proc.Cmdline, "container": ci,
-	})
+	// Preserve the field order of the original map encoder for stored history.
+	payload, _ := json.Marshal(struct {
+		Cmdline   string        `json:"cmdline"`
+		Container ContainerInfo `json:"container"`
+		Name      string        `json:"name"`
+		PID       int           `json:"pid"`
+	}{proc.Cmdline, ci, proc.Name, proc.PID})
 	return b64url(payload)
 }
 
@@ -642,15 +667,9 @@ func trimByLastSeen(m map[string]*Counter, maxItems int) {
 	for key, c := range m {
 		items = append(items, kv{key, c.LastSeen})
 	}
-	for i := 0; i < remove; i++ {
-		minIdx := i
-		for j := i + 1; j < len(items); j++ {
-			if items[j].ts < items[minIdx].ts {
-				minIdx = j
-			}
-		}
-		items[i], items[minIdx] = items[minIdx], items[i]
-		delete(m, items[i].key)
+	sort.Slice(items, func(i, j int) bool { return items[i].ts < items[j].ts })
+	for _, item := range items[:remove] {
+		delete(m, item.key)
 	}
 }
 

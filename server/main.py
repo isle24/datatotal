@@ -8,6 +8,7 @@ import json
 import ipaddress
 import os
 import re
+import secrets
 import sqlite3
 import socket
 import struct
@@ -20,6 +21,7 @@ import traceback
 import unicodedata
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -27,7 +29,9 @@ from typing import Dict, List, Literal, Optional, Tuple
 
 import psutil
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -45,6 +49,7 @@ from server.services.ai import (
     AIServiceError,
     chat_completion,
     chat_completion_stream,
+    clean_base_url,
     default_ai_settings,
     list_models,
     normalize_ai_settings,
@@ -71,6 +76,7 @@ from server.services.go_collector_client import (
     diagnostics as go_diagnostics,
     stage_start as go_stage_start,
     stage_stop as go_stage_stop,
+    stage_resume as go_stage_resume,
     stage_reset as go_stage_reset,
 )
 
@@ -412,12 +418,7 @@ def proc_inode_process_map() -> Dict[int, dict]:
         if not fd_dir.exists():
             continue
 
-        proc_info = {
-            "pid": int(pid_dir.name),
-            "name": read_first_line(pid_dir / "comm") or "unknown",
-            "cmdline": read_cmdline(pid_dir / "cmdline"),
-        }
-
+        proc_info = None
         try:
             for fd in fd_dir.iterdir():
                 scanned_links += 1
@@ -428,6 +429,12 @@ def proc_inode_process_map() -> Dict[int, dict]:
                 except OSError:
                     continue
                 if target.startswith("socket:[") and target.endswith("]"):
+                    if proc_info is None:
+                        proc_info = {
+                            "pid": int(pid_dir.name),
+                            "name": read_first_line(pid_dir / "comm") or "unknown",
+                            "cmdline": read_cmdline(pid_dir / "cmdline"),
+                        }
                     inode_map[int(target[8:-1])] = proc_info
         except OSError:
             continue
@@ -443,12 +450,23 @@ def read_first_line(path: Path) -> Optional[str]:
         return None
 
 
+_PRIVATE_COMMAND = re.compile(
+    r"(?:pass(?:word|wd)?|token|secret|api[-_]?key|authorization|credential|access[-_]?key|bearer)(?:[\s=:]|$)"
+    r"|://[^\s/]*@|(?:^|\s)-(?:u|p)\s*\S+:\S+",
+    re.IGNORECASE,
+)
+
+
+def public_cmdline(command: str) -> str:
+    return "[redacted]" if _PRIVATE_COMMAND.search(command) else command[:240]
+
+
 def read_cmdline(path: Path) -> str:
     try:
         raw = path.read_bytes()
     except OSError:
         return ""
-    return raw.replace(b"\x00", b" ").decode(errors="ignore").strip()
+    return public_cmdline(raw.replace(b"\x00", b" ").decode(errors="ignore").strip())
 
 
 def read_sys_text(iface: str, name: str) -> str:
@@ -626,7 +644,7 @@ class PacketEvent:
 
 
 class LoginRequest(BaseModel):
-    password: str
+    password: str = Field(max_length=4096)
 
 
 class AlertSettings(BaseModel):
@@ -638,6 +656,7 @@ class AlertSettings(BaseModel):
 
 class NotifySettings(BaseModel):
     channel: str = "webhook"
+    webhookEnabled: Optional[bool] = None
     webhookUrl: str = ""
     webhookTimeout: float = 5
 
@@ -722,6 +741,9 @@ class NotificationChannel(BaseModel):
 
 class NotificationChannelsPayload(BaseModel):
     channels: List[NotificationChannel]
+    expectedRevision: Optional[str] = None
+    clearUrls: List[str] = Field(default_factory=list)
+    clearTokens: List[str] = Field(default_factory=list)
 
 
 class RuntimeSettingsPayload(BaseModel):
@@ -741,6 +763,7 @@ class AISettingsPayload(BaseModel):
     provider: Literal["openai", "claude", "deepseek", "kimi", "qwen", "minimax", "custom"] = "openai"
     baseUrl: str = Field(default="https://api.openai.com/v1", max_length=300)
     apiKey: str = Field(default="", max_length=512)
+    clearApiKey: bool = False
     model: str = Field(default="gpt-4o-mini", max_length=160)
     # Normalize numeric ranges in normalize_ai_settings so older clients do not get a bare 422.
     timeoutSeconds: Optional[float] = Field(default=60)
@@ -844,6 +867,7 @@ class TrafficDB:
         self.path = path
         self.lock = threading.RLock()
         self.conn: Optional[sqlite3.Connection] = None
+        self._history_windows: Dict[str, dict] = {}
 
     def start(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -1026,6 +1050,10 @@ class TrafficDB:
                 ],
             )
             self.conn.commit()
+            for windows in self._history_windows.values():
+                for bounds in list(windows):
+                    if bounds[0] <= bucket < bounds[1]:
+                        del windows[bounds]
 
     @staticmethod
     def _bounded_json(value, fallback) -> str:
@@ -1197,31 +1225,48 @@ class TrafficDB:
             period = "day"
         start, mode = history_range(period)
 
-        with self.lock:
-            rows = self.conn.execute(
-                """
-                SELECT bucket, scope, SUM(rx_bytes), SUM(tx_bytes)
-                FROM minute_stats
-                WHERE bucket >= ?
-                GROUP BY bucket, scope
-                ORDER BY bucket
-                """,
-                (start,),
-            ).fetchall()
-
-        grouped: Dict[str, dict] = {}
+        # Use local calendar boundaries for DST and the existing bucket index
+        # for range sums. Keep only the current four views (at most 74 bins).
+        current = datetime.fromtimestamp(start)
+        today = datetime.fromtimestamp(now())
+        buckets = []
         totals = empty_totals()
-        for bucket, scope, rx_bytes, tx_bytes in rows:
-            label = bucket_label(int(bucket), mode)
-            item = grouped.setdefault(label, {"label": label, "timestamp": int(bucket), "wan": empty_pair(), "lan": empty_pair()})
-            pair = item.setdefault(scope, empty_pair())
-            pair["rxBytes"] += int(rx_bytes or 0)
-            pair["txBytes"] += int(tx_bytes or 0)
-            if scope in totals:
-                totals[scope]["rxBytes"] += int(rx_bytes or 0)
-                totals[scope]["txBytes"] += int(tx_bytes or 0)
-
-        return {"period": period, "buckets": list(grouped.values()), "totals": totals}
+        with self.lock:
+            previous = self._history_windows.get(period, {})
+            windows = {}
+            while current <= today:
+                if mode == "month":
+                    following = (current.replace(day=28) + timedelta(days=4)).replace(day=1)
+                else:
+                    following = current + (timedelta(days=1) if mode == "day" else timedelta(hours=1))
+                bounds = (int(current.timestamp()), int(following.timestamp()))
+                if bounds not in previous:
+                    rows = self.conn.execute(
+                        """
+                        SELECT MIN(bucket), scope, SUM(rx_bytes), SUM(tx_bytes)
+                        FROM minute_stats
+                        WHERE bucket >= ? AND bucket < ?
+                        GROUP BY scope
+                        """,
+                        bounds,
+                    ).fetchall()
+                    item = None
+                    if rows:
+                        first = min(row[0] for row in rows)
+                        item = {"label": bucket_label(first, mode), "timestamp": first, **empty_totals()}
+                        for _, scope, rx, tx in rows:
+                            item[scope] = {"rxBytes": rx, "txBytes": tx}
+                else:
+                    item = previous[bounds]
+                windows[bounds] = item
+                if item:
+                    buckets.append(copy.deepcopy(item))
+                    for scope in totals:
+                        for direction in ("rxBytes", "txBytes"):
+                            totals[scope][direction] += item[scope][direction]
+                current = following
+            self._history_windows[period] = windows
+        return {"period": period, "buckets": buckets, "totals": totals}
 
     def total_since(self, start: int, scope: str) -> dict:
         if not self.conn:
@@ -1321,7 +1366,8 @@ class TrafficDB:
         if not self.conn:
             return
         with self.lock:
-            self.conn.execute("DELETE FROM minute_stats WHERE bucket < ?", (before,))
+            if self.conn.execute("DELETE FROM minute_stats WHERE bucket < ?", (before,)).rowcount:
+                self._history_windows.clear()
             self.conn.execute("DELETE FROM process_minute_stats WHERE bucket < ?", (before,))
             self.conn.execute("DELETE FROM alerts WHERE ts < ?", (before,))
             self.conn.execute("DELETE FROM alert_evidence WHERE alert_id NOT IN (SELECT id FROM alerts)")
@@ -1341,6 +1387,7 @@ class TrafficDB:
         with self.lock, self.conn:
             self.conn.execute("DELETE FROM minute_stats")
             self.conn.execute("DELETE FROM process_minute_stats")
+            self._history_windows.clear()
 
     def get_labels(self) -> Dict[str, str]:
         if not self.conn:
@@ -1820,6 +1867,15 @@ def sanitize_notification_channel(channel: NotificationChannel) -> dict:
     if cleaned.msgType not in {"text", "html"}:
         cleaned.msgType = "text"
     return cleaned.model_dump()
+
+
+def public_notification_channel(channel: dict) -> dict:
+    url = sanitize_http_url(channel.get("url") or "")
+    return {
+        **channel, "url": "", "token": "",
+        "urlConfigured": bool(url), "tokenConfigured": bool(channel.get("token")),
+        "urlHost": urllib.parse.urlsplit(url).hostname if url else "",
+    }
 
 
 def sanitize_container_protection_condition(condition: ContainerProtectionCondition) -> dict:
@@ -3080,7 +3136,7 @@ class TrafficCollector:
         if not go_ifaces:
             return self._local_snapshot(interface_view)
         with self.lock:
-            go_conn_summary = go_connection_summary(go_data, socket_connection_summary(self.socket_map))
+            go_conn_summary = go_connection_summary(go_data, self.socket_counts())
             stage = go_stage or {
                 "active": bool(self.stage_started_at),
                 "startedAt": self.stage_started_at,
@@ -3741,8 +3797,10 @@ class TrafficCollector:
                 mapped[(proto, local_ip, "0.0.0.0", local_port, 0)] = process
                 mapped[(proto, local_ip, "::", local_port, 0)] = process
 
+        counts = socket_connection_summary(mapped)
         with self.lock:
             self.socket_map = mapped
+            self._socket_counts = counts
             self.last_socket_refresh = now()
 
     def handle_packet(self, iface: str, packet) -> None:
@@ -4087,10 +4145,13 @@ class TrafficCollector:
             "connectionSummary": connection_summary,
         }
 
+    def socket_counts(self) -> dict:
+        return getattr(self, "_socket_counts", None) or socket_connection_summary(self.socket_map)
+
     def connection_counts(self) -> dict:
         with self.lock:
             conntrack = dict(self.conntrack_summary)
-            socket_summary = socket_connection_summary(self.socket_map)
+            socket_summary = self.socket_counts()
         if self.go_collector_available and getattr(self, "last_go_sample", None):
             return go_connection_summary(self.last_go_sample, socket_summary)
         prefer_socket = CONNECTION_COUNT_SOURCE == "socket" and socket_summary.get("available")
@@ -4254,9 +4315,18 @@ class TrafficCollector:
                 return self._merge_go_snapshot(go_data, interface_view)
         return self._local_snapshot(interface_view)
 
+    def capture_status(self, go_data: Optional[dict] = None) -> dict:
+        if self.go_collector_available:
+            return {"mode": "go", "ready": bool(go_data and go_data.get("captureReady", True))}
+        if not ENABLE_PACKET_CAPTURE or COLLECTOR_MODE == "off":
+            return {"mode": "off", "ready": False}
+        if COLLECTOR_PROFILE == "low":
+            return {"mode": "low", "ready": False}
+        return {"mode": "python", "ready": any(sniffer.running for sniffer in self.sniffers)}
+
     def api_overview(self, interface_view: str = "physical") -> dict:
         interface_view = normalize_interface_view(interface_view)
-        # Use Go collector data when available
+        go_data = None
         if self.go_collector_available:
             go_data = go_snapshot()
             if go_data is None:
@@ -4267,9 +4337,9 @@ class TrafficCollector:
                 alerts = list(self.alerts)[-8:]
                 capture_interfaces = list(self.capture_interfaces)
                 container_status = dict(self.container_status)
-                connection_summary = go_connection_summary(go_data, socket_connection_summary(self.socket_map))
-                stage_summary = summarize_stage(self.stage_totals, self.stage_started_at, self.calibrated_stage_totals)
-                stage_summary["durationSeconds"] += int(self.stage_accumulated_seconds)
+                connection_summary = go_connection_summary(go_data, self.socket_counts())
+                with self.lock:
+                    stage_summary = self.stage_summary(go_data.get("stage"))
                 return {
                     "app": APP_NAME,
                     "version": APP_VERSION,
@@ -4278,6 +4348,7 @@ class TrafficCollector:
                     "interfaceView": interface_view,
                     "summary": summarize_interfaces(go_ifaces, go_rates),
                     "stageSummary": stage_summary,
+                    "capture": self.capture_status(go_data),
                     "connectionSummary": connection_summary,
                     "alerts": alerts,
                     "captureInterfaces": capture_interfaces,
@@ -4290,8 +4361,7 @@ class TrafficCollector:
             alerts = list(self.alerts)[-8:]
             capture_interfaces = list(self.capture_interfaces)
             container_status = dict(self.container_status)
-            stage_summary = summarize_stage(self.stage_totals, self.stage_started_at, self.calibrated_stage_totals)
-            stage_summary["durationSeconds"] += int(self.stage_accumulated_seconds)
+            stage_summary = self.stage_summary()
         return {
             "app": APP_NAME,
             "version": APP_VERSION,
@@ -4301,6 +4371,7 @@ class TrafficCollector:
             "interfaceView": interface_view,
             "summary": summarize_interfaces(interfaces, rates),
             "stageSummary": stage_summary,
+            "capture": self.capture_status(go_data),
             "connectionSummary": self.connection_counts(),
             "alerts": alerts,
             "captureInterfaces": capture_interfaces,
@@ -4851,9 +4922,24 @@ class TrafficCollector:
                     if key in active_processes
                 }
 
+    def stage_summary(self, go_stage: Optional[dict] = None) -> dict:
+        if go_stage:
+            summary = summarize_stage({}, self.stage_started_at)
+            summary["active"] = bool(go_stage.get("active"))
+            summary["startedAt"] = go_stage.get("startedAt") or None
+            for scopes in (go_stage.get("interfaces") or {}).values():
+                for scope in ("wan", "lan"):
+                    for direction in ("rxBytes", "txBytes"):
+                        summary[scope][direction] += (scopes.get(scope) or {}).get(direction, 0)
+        else:
+            summary = summarize_stage(self.stage_totals, self.stage_started_at, self.calibrated_stage_totals)
+        summary["durationSeconds"] += int(self.stage_accumulated_seconds)
+        summary["paused"] = not summary["active"] and self.stage_paused_at is not None
+        return summary
+
     def start_stage(self, interface_view: str = "physical") -> dict:
-        if self.go_collector_available:
-            go_stage_start()
+        if self.go_collector_available and not (go_stage_start() or {}).get("ok"):
+            raise HTTPException(status_code=503, detail="采集器未确认操作，请刷新阶段状态后再试")
         with self.lock:
             self.stage_started_at = now()
             self.stage_totals = defaultdict(lambda: defaultdict(Counter))
@@ -4864,8 +4950,8 @@ class TrafficCollector:
         return self.api_snapshot(interface_view)
 
     def stop_stage(self, interface_view: str = "physical") -> dict:
-        if self.go_collector_available:
-            go_stage_stop()
+        if self.go_collector_available and not (go_stage_stop() or {}).get("ok"):
+            raise HTTPException(status_code=503, detail="采集器未确认操作，请刷新阶段状态后再试")
         with self.lock:
             if self.stage_started_at:
                 self.stage_accumulated_seconds += max(0, now() - self.stage_started_at)
@@ -4874,8 +4960,8 @@ class TrafficCollector:
         return self.api_snapshot(interface_view)
 
     def resume_stage(self, interface_view: str = "physical") -> dict:
-        if self.go_collector_available:
-            go_stage_start()
+        if self.go_collector_available and not (go_stage_resume() or {}).get("ok"):
+            raise HTTPException(status_code=503, detail="采集器未确认操作，请刷新阶段状态后再试")
         with self.lock:
             if not self.stage_started_at:
                 self.stage_started_at = now()
@@ -4883,8 +4969,8 @@ class TrafficCollector:
         return self.api_snapshot(interface_view)
 
     def reset_stage(self, interface_view: str = "physical") -> dict:
-        if self.go_collector_available:
-            go_stage_reset()
+        if self.go_collector_available and not (go_stage_reset(AUTO_START_STAGE) or {}).get("ok"):
+            raise HTTPException(status_code=503, detail="采集器未确认操作，请刷新阶段状态后再试")
         with self.lock:
             self.stage_started_at = now() if AUTO_START_STAGE else None
             self.stage_totals = defaultdict(lambda: defaultdict(Counter))
@@ -4965,7 +5051,8 @@ class TrafficCollector:
         }
         if diagnostic_date:
             context["uploadDiagnostic"] = self.db.query_upload_diagnostic(diagnostic_date, limit=20)
-        return context
+        # Alert evidence and older process rows can contain full startup arguments.
+        return ops_agent.redact(context)
 
     def ai_analyze(self, payload: AIAnalyzePayload) -> dict:
         context, messages = self._ai_analyze_messages(payload)
@@ -5149,7 +5236,7 @@ class TrafficCollector:
                     )
                     if key in channel
                 }
-                | {"urlConfigured": bool(channel.get("url"))}
+                | {"urlConfigured": bool(channel.get("urlConfigured") or channel.get("url"))}
             )
         protection_source = monitor_source.get("containerRules")
         if not isinstance(protection_source, list):
@@ -5312,6 +5399,8 @@ class TrafficCollector:
                 item = dict(raw)
                 existing = current_channels.get(str(item.get("id"))) or {}
                 item.pop("urlConfigured", None)
+                if existing and item.get("type") != existing.get("type"):
+                    raise HTTPException(status_code=400, detail="请在通知渠道设置中修改类型并重新填写接收地址")
                 item["token"] = existing.get("token", "")
                 item["url"] = item.get("url", existing.get("url", ""))
                 channel_rows.append(sanitize_notification_channel(NotificationChannel(**item)))
@@ -5326,7 +5415,7 @@ class TrafficCollector:
             for change in changes:
                 if change["path"].startswith("ai."):
                     ai_payload[change["path"].split(".", 1)[1]] = change["newValue"]
-            ai_settings = normalize_ai_settings(ai_payload, existing=self.ai_settings)
+            ai_settings = self.ai_settings_candidate(ai_payload)
         if "docker.containers" in changed_paths:
             change = next(item for item in changes if item["path"] == "docker.containers")
             updates = self._sanitize_ai_docker_overrides(change["newValue"])["containers"]
@@ -5406,17 +5495,20 @@ class TrafficCollector:
             "version": APP_VERSION,
             "dbPath": str(DB_PATH),
             "authEnabled": bool(DASHBOARD_PASSWORD),
+            "capabilities": {"clearAiKey": True},
             "captureInterfaces": self.capture_interfaces,
             "alerts": self.alert_settings.model_dump(),
             "notify": {
                 **self.notify_settings.model_dump(),
+                "webhookUrl": "",
                 "webhookEnabled": bool(self.notify_settings.webhookUrl),
             },
             "ai": public_ai_settings(ai_settings),
             "monitor": {
                 "rules": self.monitor_rules,
                 "rulesRevision": agent_rules_revision(self.monitor_rules),
-                "channels": self.notification_channels,
+                "channels": [public_notification_channel(row) for row in self.notification_channels],
+                "channelsRevision": agent_rules_revision(self.notification_channels),
                 "containerRules": self.container_protection_rules,
                 "containerRulesRevision": agent_rules_revision(self.container_protection_rules),
                 "containerStates": copy.deepcopy(self.container_protection_states),
@@ -5617,12 +5709,18 @@ class TrafficCollector:
         return self.get_settings()
 
     def update_notify_settings(self, settings: NotifySettings) -> dict:
+        url = sanitize_http_url(settings.webhookUrl or "")
+        if settings.webhookUrl.strip() and not url:
+            raise HTTPException(status_code=400, detail="通知地址必须使用有效的 HTTP 或 HTTPS 地址")
+        if not url and settings.webhookEnabled:
+            url = next((item["url"] for item in self.notification_channels
+                        if item.get("id") == "webhook" and item.get("type") == settings.channel), "")
         primary = {
             "id": "webhook",
             "name": "Webhook",
             "type": (settings.channel or "webhook").strip().lower(),
-            "enabled": bool(sanitize_http_url(settings.webhookUrl or "")),
-            "url": sanitize_http_url(settings.webhookUrl or ""),
+            "enabled": bool(url),
+            "url": url,
             "token": "",
             "timeout": max(1, min(30, float(settings.webhookTimeout or 5))),
             "titleTemplate": DEFAULT_NOTIFY_TITLE_TEMPLATE,
@@ -5646,8 +5744,24 @@ class TrafficCollector:
             return self.get_settings()
 
     def update_notification_channels(self, payload: NotificationChannelsPayload) -> dict:
-        self.notification_channels = [sanitize_notification_channel(channel) for channel in payload.channels]
-        self.db.set_setting("notification_channels", {"channels": self.notification_channels})
+        if payload.expectedRevision is not None and payload.expectedRevision != agent_rules_revision(self.notification_channels):
+            raise HTTPException(status_code=409, detail="channels changed; reload before retry")
+        previous = {row["id"]: row for row in self.notification_channels}
+        channels = []
+        for channel in payload.channels:
+            row = sanitize_notification_channel(channel)
+            if channel.url.strip() and not row["url"]:
+                raise HTTPException(status_code=400, detail="通知地址必须使用有效的 HTTP 或 HTTPS 地址")
+            saved = previous.get(row["id"], {})
+            if saved.get("type") == row["type"]:
+                if not row["url"] and row["id"] not in payload.clearUrls:
+                    row["url"] = saved.get("url", "")
+                if not row["token"] and row["id"] not in payload.clearTokens:
+                    row["token"] = saved.get("token", "")
+            channels.append(row)
+        if not self.db.set_setting("notification_channels", {"channels": channels}).get("ok"):
+            raise HTTPException(status_code=500, detail="通知渠道保存失败")
+        self.notification_channels = channels
         self.sync_legacy_settings()
         return self.get_settings()
 
@@ -5678,9 +5792,19 @@ class TrafficCollector:
             self.refresh_container_ports(force=True)
         return self.get_settings()
 
+    def ai_settings_candidate(self, values: dict) -> dict:
+        if str(values.get("baseUrl") or "").strip() and not clean_base_url(values["baseUrl"]):
+            raise HTTPException(status_code=400, detail="请填写有效的 HTTP 或 HTTPS 服务地址，不要包含凭据、参数或片段")
+        candidate = normalize_ai_settings(values, existing=self.ai_settings)
+        if self.ai_settings.get("apiKey") and not candidate["apiKey"] and not values.get("clearApiKey"):
+            raise HTTPException(status_code=400, detail="更换 AI 服务商或地址时，请填写新密钥或明确清除原密钥")
+        return candidate
+
     def update_ai_settings(self, payload: AISettingsPayload) -> dict:
-        self.ai_settings = normalize_ai_settings(payload.model_dump(), existing=self.ai_settings)
-        self.db.set_setting("ai_settings", self.ai_settings)
+        candidate = self.ai_settings_candidate(payload.model_dump())
+        if not self.db.set_setting("ai_settings", candidate).get("ok"):
+            raise HTTPException(status_code=500, detail="AI 配置保存失败")
+        self.ai_settings = candidate
         return self.get_settings()
 
     def test_notification_channel(self, channel_id: str) -> dict:
@@ -6167,13 +6291,13 @@ def parse_process_key(key: str) -> dict:
         return {
             "pid": data.get("pid"),
             "name": data.get("name") or "unknown",
-            "cmdline": data.get("cmdline") or "",
+            "cmdline": public_cmdline(data.get("cmdline") or ""),
             "container": data.get("container") or {},
         }
     except Exception:
         try:
             pid, name, cmdline = key.split("|", 2)
-            return {"pid": None if pid == "unknown" else int(pid), "name": name, "cmdline": cmdline, "container": {}}
+            return {"pid": None if pid == "unknown" else int(pid), "name": name, "cmdline": public_cmdline(cmdline), "container": {}}
         except Exception:
             return {"pid": None, "name": key or "unknown", "cmdline": "", "container": {}}
 
@@ -6256,40 +6380,37 @@ def is_public_path(path: str) -> bool:
     return path in {"/login", "/api/auth/login", "/api/auth/status", "/favicon.ico"}
 
 
-LOGIN_HTML = """
-<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NAS Traffic Lens 登录</title>
-  <style>
-    *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f5f7fa;color:#14213d;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.box{width:min(380px,calc(100vw - 32px));background:#fff;border:1px solid #dce3ec;border-radius:8px;padding:22px}h1{margin:0 0 14px;font-size:22px}input,button{width:100%;height:42px;border-radius:7px;font-size:15px}input{border:1px solid #cbd5e1;padding:0 12px}button{margin-top:12px;border:0;background:#2563eb;color:#fff;font-weight:700;cursor:pointer}.err{min-height:22px;margin-top:10px;color:#b42318;font-size:13px}
-  </style>
-</head>
-<body>
-  <form class="box" id="form">
-    <h1>NAS Traffic Lens</h1>
-    <input id="password" type="password" placeholder="访问密码" autofocus />
-    <button type="submit">登录</button>
-    <div class="err" id="err"></div>
-  </form>
-  <script>
-    document.getElementById("form").addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const password = document.getElementById("password").value;
-      const response = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: {"content-type": "application/json"},
-        body: JSON.stringify({password})
-      });
-      if (response.ok) location.href = "/";
-      else document.getElementById("err").textContent = "密码不正确";
-    });
-  </script>
-</body>
-</html>
-"""
+LOGIN_HTML = Path(__file__).with_name("login.html").read_text(encoding="utf-8")
+
+
+def same_origin_write(request: Request) -> bool:
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        return False
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True  # Desktop and CLI clients have no browser origin.
+
+    def origin_tuple(value):
+        port = value.port if value.port is not None else (443 if value.scheme == "https" else 80)
+        return value.scheme, value.hostname, port
+
+    try:
+        parsed = urllib.parse.urlsplit(origin)
+        target = urllib.parse.urlsplit(str(request.base_url))
+        return (
+            parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+            and parsed.username is None and parsed.password is None
+            and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment
+            and origin_tuple(parsed) == origin_tuple(target)
+        )
+    except ValueError:
+        return False
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await asyncio.to_thread(collector.start)
+    yield
 
 
 collector = TrafficCollector()
@@ -6301,7 +6422,7 @@ async def run_blocking(method, *args):
         return await asyncio.to_thread(method, *args)
 
 login_failures: Dict[str, deque] = defaultdict(lambda: deque(maxlen=LOGIN_MAX_ATTEMPTS))
-app = FastAPI(title=APP_NAME)
+app = FastAPI(title=APP_NAME, lifespan=lifespan)
 app.include_router(navigation_router(collector.db, run_blocking))
 app.add_middleware(
     CORSMiddleware,
@@ -6311,37 +6432,57 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request: Request, exc: RequestValidationError):
+    # Validation errors may contain input values, including credentials.
+    errors = [{k: error[k] for k in ("loc", "type", "msg")} for error in exc.errors()]
+    return JSONResponse({"detail": errors}, status_code=422)
+
+
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
+    path = request.url.path
     try:
-        if not DASHBOARD_PASSWORD or is_public_path(request.url.path):
-            return await call_next(request)
-
-        token = request.cookies.get(AUTH_COOKIE_NAME, "")
-        if valid_session_token(token):
-            return await call_next(request)
-
-        if request.url.path.startswith("/api/"):
-            return JSONResponse({"detail": "authentication required"}, status_code=401)
-        return RedirectResponse("/login", status_code=302)
-    except Exception as exc:
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and not same_origin_write(request):
+            response = JSONResponse({"detail": "请求来源与面板地址不匹配"}, status_code=403)
+        elif DASHBOARD_PASSWORD and not is_public_path(path) and not valid_session_token(request.cookies.get(AUTH_COOKIE_NAME, "")):
+            if path.startswith("/api/"):
+                response = JSONResponse({"detail": "authentication required"}, status_code=401)
+            else:
+                response = RedirectResponse("/login", status_code=302)
+        else:
+            response = await call_next(request)
+    except Exception:
         traceback.print_exc(file=sys.stderr)
-        if request.url.path.startswith("/api/"):
-            return JSONResponse({"detail": "internal server error"}, status_code=500)
-        return HTMLResponse("Internal Server Error", status_code=500)
+        if path.startswith("/api/"):
+            response = JSONResponse({"detail": "internal server error"}, status_code=500)
+        else:
+            response = HTMLResponse("Internal Server Error", status_code=500)
 
-
-@app.on_event("startup")
-async def startup_event() -> None:
-    loop = asyncio.get_running_loop()
-    await loop.run_in_executor(None, collector.start)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if path.startswith("/assets/") and response.status_code in {200, 304}:
+        response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+    else:
+        response.headers["Cache-Control"] = "no-store"
+    if response.headers.get("content-type", "").startswith("text/html") and path not in {"/docs", "/redoc", "/docs/oauth2-redirect"}:
+        script = "'self'"
+        if hasattr(request.state, "login_nonce"):
+            script = f"'nonce-{request.state.login_nonce}'"
+        response.headers["Content-Security-Policy"] = (
+            f"default-src 'self'; script-src {script}; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
+        )
+    return response
 
 
 @app.get("/login")
-async def login_page() -> HTMLResponse:
+async def login_page(request: Request):
     if not DASHBOARD_PASSWORD:
-        return HTMLResponse("<script>location.href='/'</script>")
-    return HTMLResponse(LOGIN_HTML)
+        return RedirectResponse("/", status_code=302)
+    request.state.login_nonce = secrets.token_urlsafe(24)
+    return HTMLResponse(LOGIN_HTML.replace("{{nonce}}", request.state.login_nonce))
 
 
 @app.get("/api/auth/status")
@@ -6366,9 +6507,10 @@ async def auth_login(payload: LoginRequest, request: Request) -> JSONResponse:
     while attempts and attempts[0] < cutoff:
         attempts.popleft()
     if DASHBOARD_PASSWORD and len(attempts) >= LOGIN_MAX_ATTEMPTS:
-        return JSONResponse({"detail": "too many attempts"}, status_code=429)
+        retry = max(1, int(attempts[0] + LOGIN_LOCK_SECONDS - now()) + 1)
+        return JSONResponse({"detail": "too many attempts"}, status_code=429, headers={"Retry-After": str(retry)})
 
-    if not DASHBOARD_PASSWORD or hmac.compare_digest(payload.password, DASHBOARD_PASSWORD):
+    if not DASHBOARD_PASSWORD or hmac.compare_digest(payload.password.encode(), DASHBOARD_PASSWORD.encode()):
         attempts.clear()
         response = JSONResponse({"ok": True})
         response.set_cookie(
@@ -6376,6 +6518,7 @@ async def auth_login(payload: LoginRequest, request: Request) -> JSONResponse:
             create_session_token(),
             max_age=SESSION_TTL_SECONDS,
             httponly=True,
+            secure=request.url.scheme == "https",
             samesite="lax",
         )
         return response
@@ -6384,9 +6527,9 @@ async def auth_login(payload: LoginRequest, request: Request) -> JSONResponse:
 
 
 @app.post("/api/auth/logout")
-async def auth_logout() -> JSONResponse:
+async def auth_logout(request: Request) -> JSONResponse:
     response = JSONResponse({"ok": True})
-    response.delete_cookie(AUTH_COOKIE_NAME)
+    response.delete_cookie(AUTH_COOKIE_NAME, secure=request.url.scheme == "https", httponly=True)
     return response
 
 
@@ -6563,7 +6706,7 @@ async def ai_models(refresh: bool = False) -> dict:
 
 @app.post("/api/ai/models")
 async def ai_models_from_settings(payload: AISettingsPayload, refresh: bool = False) -> dict:
-    candidate = normalize_ai_settings(payload.model_dump(), existing=collector.ai_settings)
+    candidate = collector.ai_settings_candidate(payload.model_dump())
     try:
         result = await asyncio.to_thread(list_models, candidate, refresh)
     except AIServiceError as exc:
@@ -6601,18 +6744,6 @@ def require_agent_write_access(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Agent writes require dashboard authentication")
     if not valid_session_token(request.cookies.get(AUTH_COOKIE_NAME, "")):
         raise HTTPException(status_code=401, detail="authentication required")
-    origin = request.headers.get("origin")
-    if origin:
-        try:
-            parsed = urllib.parse.urlsplit(origin)
-            requested = urllib.parse.urlsplit(str(request.base_url))
-            def origin_tuple(value):
-                return (value.scheme.lower(), (value.hostname or "").lower(), value.port or (443 if value.scheme.lower() == "https" else 80))
-            if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or
-                    parsed.path not in {"", "/"} or parsed.query or parsed.fragment or origin_tuple(parsed) != origin_tuple(requested)):
-                raise ValueError
-        except ValueError:
-            raise HTTPException(status_code=403, detail="cross-origin write denied") from None
 
 
 def agent_rule_rows(kind: str) -> list:
@@ -6941,7 +7072,8 @@ async def stage_reset(interfaces: str = "physical") -> dict:
 
 
 if FRONTEND_DIR.exists():
-    app.mount("/assets", StaticFiles(directory=FRONTEND_DIR / "assets"), name="assets")
+    assets = StaticFiles(directory=FRONTEND_DIR / "assets")
+    app.mount("/assets", GZipMiddleware(assets, minimum_size=1024, compresslevel=4), name="assets")
 
 
 @app.get("/{path:path}")

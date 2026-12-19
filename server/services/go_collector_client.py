@@ -141,19 +141,26 @@ def diagnostics() -> Optional[dict]:
     return _get("/api/diagnostics")
 
 
-def stage_start() -> Optional[dict]:
+def _stage_action(action: str) -> Optional[dict]:
+    result = _post(f"/api/stage/{action}")
     clear_snapshot_cache()
-    return _post("/api/stage/start")
+    return result
+
+
+def stage_start() -> Optional[dict]:
+    return _stage_action("start")
 
 
 def stage_stop() -> Optional[dict]:
-    clear_snapshot_cache()
-    return _post("/api/stage/stop")
+    return _stage_action("stop")
 
 
-def stage_reset() -> Optional[dict]:
-    clear_snapshot_cache()
-    return _post("/api/stage/reset")
+def stage_resume() -> Optional[dict]:
+    return _stage_action("resume")
+
+
+def stage_reset(active: bool = True) -> Optional[dict]:
+    return _stage_action("reset" if active else "reset?active=false")
 
 
 def stage_info() -> Optional[dict]:

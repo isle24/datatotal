@@ -116,7 +116,7 @@ def _provider_name(value: object) -> str:
     return normalized if normalized in AI_PROVIDERS else "custom"
 
 
-def _clean_base_url(value: str) -> str:
+def clean_base_url(value: str) -> str:
     cleaned = str(value or "").strip().rstrip("/")
     if len(cleaned) > 300:
         return ""
@@ -149,20 +149,23 @@ def normalize_ai_settings(payload: Optional[dict], existing: Optional[dict] = No
     requested_base = data.get("baseUrl")
     if provider_changed and (
         not str(requested_base or "").strip()
-        or _clean_base_url(requested_base) == _clean_base_url(current.get("baseUrl"))
-        or _clean_base_url(requested_base) == DEFAULT_AI_BASE_URL
+        or clean_base_url(requested_base) == clean_base_url(current.get("baseUrl"))
+        or clean_base_url(requested_base) == DEFAULT_AI_BASE_URL
     ):
         requested_base = preset["baseUrl"]
     base_url = (
-        _clean_base_url(requested_base)
-        or _clean_base_url(current.get("baseUrl"))
-        or _clean_base_url(preset["baseUrl"])
+        clean_base_url(requested_base)
+        or clean_base_url(current.get("baseUrl"))
+        or clean_base_url(preset["baseUrl"])
         or DEFAULT_AI_BASE_URL
     )
 
     api_key = str(data.get("apiKey") or "").strip()
-    if not api_key or ("..." in api_key and current.get("apiKey")):
-        api_key = str(current.get("apiKey") or "").strip()
+    if data.get("clearApiKey"):
+        api_key = ""
+    elif not api_key or ("..." in api_key and current.get("apiKey")):
+        same_target = not provider_changed and base_url == clean_base_url(current.get("baseUrl"))
+        api_key = str(current.get("apiKey") or "").strip() if same_target else ""
     try:
         timeout = max(5, min(180, int(data.get("timeoutSeconds", current.get("timeoutSeconds", 60)))))
     except (TypeError, ValueError, OverflowError):
@@ -219,17 +222,19 @@ def _provider_protocol(settings: dict) -> str:
     return AI_PROVIDERS[provider]["protocol"]
 
 
-def _request_headers(settings: dict) -> dict:
-    normalized = normalize_ai_settings(settings)
+def _provider_request(settings: dict, endpoint: str, body: Optional[bytes] = None) -> urllib.request.Request:
     headers = {
         "Content-Type": "application/json",
         "User-Agent": "NAS-Traffic-Lens/AI",
     }
-    if _provider_protocol(normalized) == "anthropic":
-        headers.update({"x-api-key": normalized["apiKey"], "anthropic-version": ANTHROPIC_VERSION})
+    request = urllib.request.Request(endpoint, headers=headers, data=body)
+    # urllib copies normal headers to redirects. Credentials belong to this endpoint alone.
+    if _provider_protocol(settings) == "anthropic":
+        request.add_unredirected_header("x-api-key", settings["apiKey"])
+        request.add_header("anthropic-version", ANTHROPIC_VERSION)
     else:
-        headers["Authorization"] = f"Bearer {normalized['apiKey']}"
-    return headers
+        request.add_unredirected_header("Authorization", f"Bearer {settings['apiKey']}")
+    return request
 
 
 def _endpoint(settings: dict, suffix: str) -> str:
@@ -279,15 +284,11 @@ def build_ai_request(
     if stream:
         payload["stream"] = True
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    return urllib.request.Request(endpoint, data=body, method="POST", headers=_request_headers(normalized))
+    return _provider_request(normalized, endpoint, body)
 
 
 def _models_request(settings: dict) -> urllib.request.Request:
-    return urllib.request.Request(
-        _endpoint(settings, "/models"),
-        method="GET",
-        headers=_request_headers(settings),
-    )
+    return _provider_request(settings, _endpoint(settings, "/models"))
 
 
 def _safe_error_detail(value: object, secret: str = "") -> str:

@@ -20,9 +20,7 @@ fi
 
 REQUESTED_GO_COLLECTOR_PORT="${GO_COLLECTOR_PORT:-18088}"
 GO_COLLECTOR_PORT="$(resolve_go_collector_port)"
-COLLECTOR_MODE="${COLLECTOR_MODE:-auto}"
-COLLECTOR_PROFILE="${COLLECTOR_PROFILE:-balanced}"
-GO_COLLECTOR_ENABLED="${GO_COLLECTOR_ENABLED:-true}"
+COLLECTOR_MODE="$(collector_option "${COLLECTOR_MODE-auto}")"
 
 try_go_libpcap() {
   GO_BIN="${GO_COLLECTOR_BIN:-/app/bin/go-collector}"
@@ -38,7 +36,7 @@ try_go_libpcap() {
   return 1
 }
 
-if [ "$GO_COLLECTOR_ENABLED" != "true" ] || [ "$COLLECTOR_PROFILE" = "low" ] || [ "$COLLECTOR_MODE" = "off" ] || [ "$COLLECTOR_MODE" = "python" ]; then
+if ! go_capture_enabled; then
   echo "External collector disabled; using Python/system counters profile"
 elif [ "$COLLECTOR_MODE" = "ebpf" ]; then
   echo "eBPF collector is experimental in this build; starting Go libpcap instead"

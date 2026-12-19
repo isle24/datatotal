@@ -42,10 +42,15 @@
 
 ## 部署
 
-在本目录执行：
+在仓库根目录的 Bash 终端执行。NAS 图形界面部署时，请在项目环境变量中设置 `DASHBOARD_PASSWORD`。
 
 ```bash
-docker compose up -d --build
+(
+  read -rs -p '访问密码 ' DASHBOARD_PASSWORD
+  printf '\n'
+  export DASHBOARD_PASSWORD
+  docker compose up -d --build
+)
 ```
 
 然后访问：
@@ -68,14 +73,14 @@ services:
     privileged: true
     environment:
       APP_PORT: "8088"
-      DASHBOARD_PASSWORD: "123456"
+      DASHBOARD_PASSWORD: "${DASHBOARD_PASSWORD:?请在部署环境设置 DASHBOARD_PASSWORD}"
     volumes:
       - ./data:/data
       - ./logs:/logs
       - /var/run/docker.sock:/var/run/docker.sock:ro
 ```
 
-如果 8088 端口被占用，修改 `APP_PORT`。首次部署请修改示例密码。
+如果 8088 端口被占用，修改 `APP_PORT`。新版模板不提供默认密码，已有实例升级保留原有环境变量和挂载。
 
 ## amd64 打包
 
@@ -186,7 +191,7 @@ Docker 图标由镜像内置并通过 `GET /api/docker/icons` 返回，不依赖
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `APP_PORT` | `8088` | Web 服务端口 |
-| `DASHBOARD_PASSWORD` | 空 | 设置后启用登录密码 |
+| `DASHBOARD_PASSWORD` | 模板必填 | 登录密码，通过部署环境提供 |
 | `DB_PATH` | `/data/traffic.db` | SQLite 历史数据路径 |
 | `LOG_DIR` | `/logs` | uvicorn 访问日志和错误日志目录 |
 | `UVICORN_ACCESS_LOG` | `false` | 是否记录每次 HTTP 访问日志，默认关闭以减少写盘 |
@@ -254,6 +259,8 @@ Docker 图标由镜像内置并通过 `GET /api/docker/icons` 返回，不依赖
 端口、密码、数据库路径、日志路径、Docker socket 和抓包接口属于部署边界；其余常用配置优先在设置页面修改。
 
 ## 通知渠道和模板
+
+`/api/settings` 仅提供 `urlHost`、`urlConfigured` 和 `tokenConfigured` 供显示。地址和令牌字段返回空字符串。更新相同 ID 和类型时，留空保留原值。需要清除时将渠道 ID 放入 `clearUrls` 或 `clearTokens`。提交 `expectedRevision` 可防止覆盖其他客户端的改动，版本来自 `monitor.channelsRevision`。收到 HTTP 409 后请重新加载并核对草稿。
 
 通知渠道支持：
 

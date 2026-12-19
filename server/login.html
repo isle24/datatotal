@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>登录 · NAS Traffic Lens</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root { --page:#f4f6fa; --card:#fff; --ink:#141922; --muted:#5e6675; --line:#ccd3df; --accent:#1261db; --tint:#e5efff; --error:#b2212d }
+    @media (prefers-color-scheme:dark) {
+      :root { --page:#0a0c11; --card:#161922; --ink:#f2f5fc; --muted:#adb5c6; --line:#3d4352; --accent:#2573eb; --tint:#172c4c; --error:#ff9aa5 }
+    }
+    * { box-sizing:border-box }
+    body { margin:0; min-height:100vh; min-height:100dvh; display:grid; place-items:center; color:var(--ink); background:radial-gradient(ellipse at 50% 0,var(--tint),transparent 65%),var(--page); font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif }
+    form { width:min(400px,calc(100% - 32px)); background:var(--card); border:1px solid color-mix(in srgb,var(--line),transparent 35%); border-radius:22px; padding:clamp(22px,6vw,36px); box-shadow:0 16px 56px #12285212 }
+    .brand { display:flex; align-items:center; gap:12px; margin:0 0 28px; font-size:21px; letter-spacing:-.6px }
+    svg { width:42px; height:42px; color:#fff; background:var(--accent); padding:7px; border-radius:13px }
+    label { font-weight:550; font-size:14px }
+    .field { display:flex; border:1px solid var(--line); margin:8px 0 0; border-radius:11px; overflow:hidden }
+    .field:focus-within,button:focus-visible { outline:3px solid color-mix(in srgb,var(--accent) 35%,transparent); outline-offset:2px }
+    input,button { font:inherit; color:inherit; border:none; background:none; min-height:46px; padding:0 12px }
+    input { flex:1; min-width:0; font-size:16px; outline:none }
+    button { cursor:pointer; font-weight:600 }
+    button:disabled { opacity:.65; cursor:progress }
+    #show { color:var(--muted); font-size:13px }
+    #login { background:var(--accent); color:white; width:100%; border-radius:11px; margin-top:20px }
+    #login:hover { filter:brightness(1.06) }
+    #err,#caps { font-size:13px; margin:10px 0 0; color:var(--error) }
+    #err:empty { display:none }
+    #caps { color:var(--muted) }
+  </style>
+</head>
+<body>
+  <form id="form">
+    <h1 class="brand"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>NAS Traffic Lens</h1>
+    <label for="password">访问密码</label>
+    <div class="field">
+      <input id="password" type="password" autocomplete="current-password" autofocus required maxlength="4096" aria-describedby="err caps">
+      <button id="show" type="button" aria-pressed="false">显示密码</button>
+    </div>
+    <p id="caps" hidden>大写锁定已开启</p>
+    <p id="err" role="alert"></p>
+    <button id="login" type="submit">登录</button>
+  </form>
+  <script nonce="{{nonce}}">
+    const field = document.getElementById("password");
+    const show = document.getElementById("show");
+    const login = document.getElementById("login");
+    const error = document.getElementById("err");
+    show.addEventListener("click", () => {
+      const visible = field.type === "password";
+      field.type = visible ? "text" : "password";
+      show.textContent = visible ? "隐藏密码" : "显示密码";
+      show.setAttribute("aria-pressed", String(visible));
+      field.focus();
+    });
+    field.addEventListener("keyup", event => {
+      document.getElementById("caps").hidden = !event.getModifierState("CapsLock");
+    });
+    document.getElementById("form").addEventListener("submit", async event => {
+      event.preventDefault();
+      if (login.disabled) return;
+      login.disabled = true;
+      login.textContent = "登录中…";
+      error.textContent = "";
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      try {
+        const response = await fetch("/api/auth/login", {
+          method: "POST", headers: {"content-type": "application/json"},
+          body: JSON.stringify({password: field.value}),
+          signal: controller.signal
+        });
+        if (response.ok) {
+          field.value = "";
+          location.replace("/" + location.hash);
+          return;
+        }
+        if (response.status === 401) {
+          error.textContent = "密码不正确，请重新输入。";
+          field.select();
+        } else if (response.status === 429) {
+          const wait = Number(response.headers.get("Retry-After"));
+          error.textContent = wait > 0 ? "尝试次数过多，请在 " + wait + " 秒后重试。" : "尝试次数过多，请稍后重试。";
+        } else if (response.status === 403) {
+          error.textContent = "登录来源不匹配，请检查访问地址及反向代理设置。";
+        } else {
+          error.textContent = "登录失败（HTTP " + response.status + "），请稍后重试。";
+        }
+      } catch {
+        error.textContent = "连接失败，请检查 NAS 网络后重试。";
+      } finally {
+        clearTimeout(timer);
+        login.disabled = false;
+        login.textContent = "登录";
+      }
+    });
+  </script>
+</body>
+</html>

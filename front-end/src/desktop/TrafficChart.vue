@@ -3,6 +3,7 @@
 </template>
 <script setup>
 import { ref, onMounted, onUnmounted, watch, nextTick } from "vue";
+import { trafficSeries } from "../utils/history.js";
 import * as echarts from "echarts/core";
 import { LineChart } from "echarts/charts";
 import {
@@ -22,6 +23,9 @@ const props = defineProps({
   points: { type: Array, default: () => [] },
   dark: Boolean,
   history: Boolean,
+  buckets: Array,
+  visibleSeries: Array,
+  formatBytes: Function,
   start: Number,
   end: Number,
   label: { type: String, default: "网卡上行与下行趋势" },
@@ -33,6 +37,36 @@ function draw() {
   const style = getComputedStyle(element.value);
   const token = (name) => style.getPropertyValue(name).trim();
   const color = token("--muted");
+  if (props.buckets) {
+    const colors = [token("--rx-color"), token("--tx-color"), token("--violet"), token("--history-orange")];
+    chart.setOption({
+      animation: false,
+      grid: { left: 12, right: 22, top: 16, bottom: 12, containLabel: true },
+      tooltip: {
+        trigger: "axis", renderMode: "richText", confine: true,
+        backgroundColor: token("--panel"), borderColor: token("--line"),
+        textStyle: { color: token("--text"), fontSize: 12 },
+        valueFormatter: props.formatBytes,
+      },
+      xAxis: {
+        type: "category", data: props.buckets.map(b => b.label),
+        axisLabel: { color, hideOverlap: true }, axisTick: { show: false },
+        axisLine: { lineStyle: { color: token("--line") } },
+      },
+      yAxis: {
+        type: "value", minInterval: 1, splitNumber: 4,
+        axisLabel: { color, formatter: props.formatBytes },
+        splitLine: { lineStyle: { color: token("--line"), type: "dashed" } },
+      },
+      series: trafficSeries.flatMap(({ label, scope, direction }, i) => props.visibleSeries[i] ? [{
+        id: label, name: label, type: "line", color: colors[i],
+        showSymbol: props.buckets.length < 10, symbolSize: 6,
+        lineStyle: { width: 2.5 }, areaStyle: { opacity: .06 },
+        data: props.buckets.map(item => item[scope]?.[direction] ?? 0),
+      }] : []),
+    }, { replaceMerge: ["series"] });
+    return;
+  }
   const directions = [["下行", "rx", token("--rx-color")], ["上行", "tx", token("--tx-color")]];
   const unit = props.history ? "MiB" : "KiB/s";
   const divisor = props.history ? 1048576 : 1024;
@@ -45,10 +79,10 @@ function draw() {
       tooltip: {
         trigger: "axis",
         confine: true,
+        renderMode: "richText",
         backgroundColor: token("--glass"),
         borderColor: token("--line"),
         textStyle: { color: token("--text"), fontSize: 12 },
-        extraCssText: "backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-radius: 10px; font-variant-numeric: tabular-nums;",
         valueFormatter: (v) => `${Number(v).toFixed(2)} ${unit}`,
       },
       xAxis: {
@@ -69,7 +103,8 @@ function draw() {
       series: directions.map(([name, key, directionColor]) => ({
         name,
         type: "line",
-        smooth: true,
+        smooth: .2,
+        smoothMonotone: "x",
         showSymbol: props.points.length < 3,
         symbolSize: 6,
         connectNulls: false,
@@ -87,21 +122,22 @@ function draw() {
         ]),
       })),
     },
-    { notMerge: true },
+    { lazyUpdate: true },
   );
 }
 onMounted(() => {
   chart = echarts.init(element.value);
-  observer = new ResizeObserver(() => chart.resize());
+  observer = new ResizeObserver(() => chart?.resize());
   observer.observe(element.value);
   draw();
 });
 watch(
-  () => [props.points, props.dark, props.start, props.end],
+  () => [props.points, props.dark, props.start, props.end, props.buckets, props.visibleSeries],
   () => nextTick(draw),
 );
 onUnmounted(() => {
   observer?.disconnect();
   chart?.dispose();
+  chart = null;
 });
 </script>

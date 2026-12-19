@@ -4,9 +4,9 @@ NAS Traffic Lens 是一个面向家庭 NAS 的轻量网络监控面板：实时�
 
 已在 **极空间 Z425（x86，i915 核显 + Intel NPU）** 与 **绿联 DXP4300 Plus（ARM，Mali GPU + RKNPU + VPU）** 上实机验证，同一镜像同时提供 `linux/amd64` 与 `linux/arm64`，通用 Linux 与飞牛 OS 使用通用模板即可。各平台的能力差异与部署步骤见 [多 NAS 兼容性说明](doc/nas-compat.md)。
 
-Windows / macOS 另有 **Traffic Lens 0.6.0 桌面预览版**：无需 Docker，可查看本机资源与网卡总流量、使用本机 AI 分析，也可保存并切换多台 NAS。NAS 的客户端和网页布局共享新版实时流量总览。按 `⌘ / Ctrl + K` 可搜索当前工作区的页面和服务，连接 NAS 时还可搜索 Docker 容器。桌面端支持从 GitHub 检查并安装签名更新。
+Windows / macOS 另有 **Traffic Lens 0.7.0 桌面预览版**：无需 Docker，可查看本机资源与网卡总流量、使用本机 AI 分析，也可保存并切换多台 NAS。NAS 的客户端和网页布局共享新版实时流量总览。按 `⌘ / Ctrl + K` 可搜索当前工作区的页面和服务，连接 NAS 时还可搜索 Docker 容器。桌面端支持从 GitHub 检查并安装签名更新。
 
-桌面版不包含本机公网归属、进程网络流量和传感器采集；完整能力与构建方法见 [桌面客户端使用与构建](doc/desktop-usage.md)。Mac Apple Silicon / Intel 和 Windows x64 安装包见 [桌面 Releases](https://github.com/isle24/datatotal/releases?q=desktop-v)；跨平台签名更新包由 [GitHub Actions](https://github.com/isle24/datatotal/actions/workflows/desktop-release.yml) 编译。NAS 导航需要更新 Docker 镜像，Compose 不需要新增环境变量或挂载。
+桌面版不包含本机公网归属、进程网络流量和传感器采集；完整能力与构建方法见 [桌面客户端使用与构建](doc/desktop-usage.md)。Mac Apple Silicon / Intel 和 Windows x64 安装包见 [桌面 Releases](https://github.com/isle24/datatotal/releases?q=desktop-v)；跨平台签名更新包由 [GitHub Actions](https://github.com/isle24/datatotal/actions/workflows/desktop-release.yml) 编译。配套 NAS 镜像为 `isle204/nas-traffic-lens:2026.12.19-1`。已有部署保留原有密码、挂载和端口，只需更换镜像。
 
 当前项目已经拆分为前后端：
 
@@ -50,11 +50,15 @@ python3 .agents/skills/nas-traffic-lens/scripts/ntl.py --help
 
 ## 界面预览
 
-截图取自实际运行的极空间 NAS（NAS 镜像 2026.10.07-12）。
+本版首页和历史页截图来自隔离测试环境，流量为演示数据。其他页面保留了极空间 NAS 上的实机截图。
 
-**首页门户**：居中品牌 + 一行实时状态 + 六个大入口卡片，顶部按钮默认隐藏、鼠标移入才出现；服务导航里的服务直接出现在首页，`/` 或 `⌘K` 搜索后回车直达。
+首页显示采集状态、常用服务和快捷入口。按 `/` 搜索后回车直达，中文输入法选词时不会提前跳转。按 `Ctrl / ⌘ + K` 可直接进入告警、容器保护、通知渠道或 AI 配置。
 
 ![首页门户](doc/screenshots/console-portal-light.png)
+
+历史页支持按小时、日和月查看趋势。点击合计值切换曲线，在明细里导出原始字节数。时间按 NAS 本地日历汇总，缺少采样的时段不会补成零流量。
+
+![历史流量](doc/screenshots/console-history-light.png)
 
 **运维助手（只读 Agent）**：一句话提问，面板展示选用的只读工具、参数、耗时与 token 估算，结果渲染成小卡与排行条，原始 JSON 可折叠查看。
 
@@ -80,7 +84,9 @@ python3 .agents/skills/nas-traffic-lens/scripts/ntl.py --help
 
 手机端（浏览器访问 NAS）：
 
-![手机端门户](doc/screenshots/console-mobile-portal-light.png)
+| 首页 | 历史统计 |
+| --- | --- |
+| ![手机端门户](doc/screenshots/console-mobile-portal-light.png) | ![手机端历史趋势](doc/screenshots/console-mobile-history.png) |
 
 ## 主要功能
 
@@ -95,9 +101,10 @@ python3 .agents/skills/nas-traffic-lens/scripts/ntl.py --help
 - Docker stats 按需加载，页面离开后不继续刷新，减少 Docker socket 压力。
 - 监控中心展示上传速率、连接数、每日流量等规则的运行状态。
 - 通知渠道模块，支持 Webhook、IYUU、MeoW，并支持消息模板变量。
-- 历史统计折线图，支持今日、本周、本月等时间范围。
+- 历史统计支持今日、本周、本月、今年，趋势和明细可切换并导出 CSV。
+- 概览底部可控制阶段统计。暂停后可从原累计值继续，清零需确认，历史记录会保留。阶段随采集服务重启重新计时。
 - 系统状态页面，展示 CPU、内存、磁盘、温度风扇与加速器利用率：Intel 机型读 i915 PMU 与 intel_vpu，ARM 机型（绿联云等）读 devfreq 的 Mali GPU / RKNPU 负载与 `/proc/mpp_service/load` 的 13 个 VPU 核心。
-- 首页门户：居中品牌与实时状态、六个入口卡片（含 Docker 容器数）、服务直达卡片与搜索，顶部按钮默认隐藏。
+- 首页提供六个快捷入口和服务搜索。网页可收藏 `/#history` 或 `/#settings/channels`，支持前进和后退。
 - 运维助手（只读 Agent）：自然语言 → 计划 → 白名单只读工具 → 结果解读，最多 2 次模型调用；10 个工具覆盖流量概览/历史/进程排行/连接明细、系统状态、容器列表/单容器/容器资源排行、最近告警、配置概况；密钥脱敏、结果裁剪、每次提问写入审计表并统计当日用量。
 - AI 中心支持 OpenAI、Claude、DeepSeek、Kimi、Qwen、MiniMax 和自定义接口的按需分析与对话；首页、历史、监控中心都有快捷分析入口。
 - AI 中心包含“设置助手”：可以用自然语言同时调整运行参数、监控规则、通知模板非敏感字段、容器保护、Docker 备注/内置图标和 AI 偏好；AI 先生成差异预览，点击一次确认后才写入 SQLite。
@@ -129,32 +136,20 @@ python3 .agents/skills/nas-traffic-lens/scripts/ntl.py --help
 
 ## 快速部署
 
-如果镜像已经推送到 Docker Hub，可以直接使用 `docker-compose.nas.yml`：
+新部署请在 NAS 的项目环境变量中设置 `DASHBOARD_PASSWORD`。仓库中的四份 Compose 模板都要求非空密码。已有实例继续使用原部署配置，升级前请备份数据并核对数据目录。手动使用 Bash 部署时可隐藏输入，避免把密码写进命令历史或仓库。
 
 ```bash
-docker compose -f docker-compose.nas.yml up -d
+(
+  read -rs -p '访问密码 ' DASHBOARD_PASSWORD
+  printf '\n'
+  export DASHBOARD_PASSWORD
+  docker compose -f docker-compose.nas.yml up -d
+)
 ```
 
-然后访问：
+在可信局域网打开 `http://NAS-IP:8088`。修改 `APP_PORT` 可以更换监听端口。重新运行 Compose 命令时需再次提供相同的环境变量，已配置在 NAS 项目中的值可直接复用。请勿公开包含环境变量的容器检查结果。
 
-```text
-http://NAS-IP:8088
-```
-
-默认端口是 `8088`，可通过环境变量修改：
-
-```yaml
-environment:
-  APP_PORT: "8088"
-```
-
-默认 compose 已设置访问密码：
-
-```yaml
-DASHBOARD_PASSWORD: "123456"
-```
-
-如果只在内网访问，也仍建议保留密码。要关闭密码，删除或置空 `DASHBOARD_PASSWORD`。
+通过反向代理访问时，请传递用户访问时的 Host、端口和协议。服务会校验浏览器写请求的来源，HTTPS 下登录 Cookie 带有 Secure 标记。只信任自己管理的反向代理转发的请求头。
 
 ## NAS 推荐 Compose
 
@@ -173,8 +168,8 @@ services:
     environment:
       # Web 服务监听端口；host 网络模式下无需配置 ports。
       APP_PORT: "8088"
-      # 首次部署请修改。留空或删除该项会关闭登录验证。
-      DASHBOARD_PASSWORD: "123456"
+      # 从当前部署环境读取访问密码。
+      DASHBOARD_PASSWORD: "${DASHBOARD_PASSWORD:?请在部署环境设置 DASHBOARD_PASSWORD}"
     volumes:
       # SQLite、上传图标和日志持久化。
       - ./data:/data
@@ -193,11 +188,12 @@ services:
 
 项目使用多阶段 Dockerfile：
 
-1. `node:20-slim` 构建前端静态资源。
-2. `python:3.12-slim` 安装后端依赖和运行 FastAPI。
-3. 镜像内读取 `/app/VERSION` 作为页面和 API 版本号。
+1. `golang:1.27.5-bookworm` 编译 Go 抓包进程。
+2. `node:24-bookworm-slim` 构建前端静态资源。
+3. `python:3.12-slim` 安装后端依赖和运行 FastAPI。
+4. 镜像内读取 `/app/VERSION` 作为页面和 API 版本号。
 
-本机直接构建并运行：
+按快速部署中的方法设置访问密码后，在本机构建并运行。
 
 ```bash
 docker compose up -d --build
@@ -313,29 +309,7 @@ docker buildx build \
 docker login
 ```
 
-推送 amd64 固定版本和 latest：
-
-```bash
-VERSION=$(cat VERSION)
-
-docker push isle204/nas-traffic-lens:${VERSION}
-docker push isle204/nas-traffic-lens:${VERSION}-amd64
-docker push isle204/nas-traffic-lens:amd64
-docker push isle204/nas-traffic-lens:latest-amd64
-docker push isle204/nas-traffic-lens:latest
-```
-
-推送 arm64：
-
-```bash
-VERSION=$(cat VERSION)
-
-docker push isle204/nas-traffic-lens:${VERSION}-arm64
-docker push isle204/nas-traffic-lens:arm64
-docker push isle204/nas-traffic-lens:latest-arm64
-```
-
-也可以直接执行仓库内的推送脚本。它会读取 `VERSION`，推送 amd64/arm64 架构 tag，再创建多架构版本 tag 和 `latest`：
+分别构建并验证 `<版本>-amd64`、`<版本>-arm64` 后运行仓库脚本。脚本核对本机镜像架构，先发布两个固定架构版本并创建多架构版本，再由已验证的本机镜像更新各架构别名和多架构 `latest`。不要用单架构镜像覆盖多架构标签。
 
 ```bash
 ./scripts/push-docker.sh
@@ -365,6 +339,8 @@ DOCKER_CONTEXT=default ./scripts/push-docker.sh
 日常部署推荐使用 `latest`，这样文档和 compose 不需要每次跟着版本号修改。遇到缓存、回滚或需要确认版本时，再改用固定版本 tag，例如当前 `VERSION` 文件中的版本。
 
 ## 配置方式
+
+通知渠道的地址、令牌与昵称保存后不再回传。留空保留原值，另有清除选项。并发修改会提示重新加载，避免用旧窗口覆盖新设置。更换 AI 厂商或请求地址时请提供新密钥，或明确清除已保存的密钥。AI 诊断摘要会过滤命令行和编码进程标识。需要对外发送的其他统计信息请先确认符合自己的隐私要求。
 
 普通部署只需要 compose 中的 `APP_PORT` 和 `DASHBOARD_PASSWORD`。监控规则、通知渠道、消息模板、采样间隔、历史保留、连接窗口、Conntrack 刷新、阶段统计和 Docker 自动发现都可以在“设置”页面修改，并写入 `/data/traffic.db`。
 
@@ -409,7 +385,7 @@ Docker 图标随镜像内置，不访问外部 CDN。容器列表会按用户自
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `APP_PORT` | `8088` | Web 服务端口 |
-| `DASHBOARD_PASSWORD` | 空 | 设置后启用访问密码 |
+| `DASHBOARD_PASSWORD` | 模板必填 | 镜像本身保留旧配置兼容性。使用自定义部署时请显式开启登录保护 |
 | `APP_SECRET` | 空 | 会话签名密钥；不填时根据密码派生 |
 | `DB_PATH` | `/data/traffic.db` | SQLite 路径；推荐保持默认并映射 `/data` |
 | `LOG_DIR` | `/logs` | 日志目录；推荐保持默认并映射 `/logs` |

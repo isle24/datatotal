@@ -6,7 +6,14 @@ export default defineConfig(({ mode }) => ({
   plugins: [vue()],
   build: {
     outDir: mode === "desktop" ? "dist-desktop" : "dist",
-    rollupOptions: mode === "desktop" ? { input: "desktop.html" } : undefined,
+    rolldownOptions: {
+      input: mode === "desktop" ? "desktop.html" : "index.html",
+      output: {
+        codeSplitting: {
+          groups: [{ name: "chart-renderer", test: /[\\/]node_modules[\\/]zrender[\\/]/ }],
+        },
+      },
+    },
     emptyOutDir: true,
   },
   server: {

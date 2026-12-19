@@ -10,8 +10,8 @@ services:
     environment:
       # Web 服务监听端口；host 网络模式下无需配置 ports。
       APP_PORT: "8088"
-      # 首次部署请修改。留空或删除该项会关闭登录验证。
-      DASHBOARD_PASSWORD: "123456"
+      # 通过部署环境注入访问密码，缺失或为空时拒绝启动。
+      DASHBOARD_PASSWORD: "${DASHBOARD_PASSWORD:?请在部署环境设置 DASHBOARD_PASSWORD}"
     volumes:
       # SQLite、上传图标和日志持久化。
       - ./data:/data

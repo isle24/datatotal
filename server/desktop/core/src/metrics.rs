@@ -99,7 +99,7 @@ pub struct Snapshot {
     pub total_memory_bytes: u64,
     pub uptime: u64,
     pub interfaces: Vec<InterfaceSample>,
-    pub processes: Vec<ProcessSample>,
+    pub processes: std::sync::Arc<Vec<ProcessSample>>,
     pub process_count: usize,
     pub processes_at: i64,
     pub disks: Vec<DiskSample>,

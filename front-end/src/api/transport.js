@@ -2,10 +2,21 @@ import { isPageHidden } from "./visibility.js";
 
 export const browserTransport = {
   hidden: isPageHidden,
+  saveCsv(csv, period) {
+    const link = document.createElement("a");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    link.href = url;
+    link.download = `Traffic-Lens-${period}-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    return true;
+  },
   fetch: (...args) => globalThis.fetch(...args),
   hostname: () => location.hostname,
   authenticationRequired: () => {
-    location.href = "/login";
+    location.href = "/login" + location.hash;
   },
   logout: async () => {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -37,6 +48,7 @@ export function createNasTransport({
     confirm: (message) => confirm(`${profile.name}\n${message}`),
     prompt,
     open: (url) => invoke("open_external", { url }),
+    saveCsv: (csv) => invoke("export_history_csv", { csv }),
     logout: async () => {
       try {
         await invoke("nas_logout", { id: profile.id });

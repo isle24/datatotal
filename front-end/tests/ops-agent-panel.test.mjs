@@ -26,7 +26,7 @@ test("the AI center exposes a read-only operations agent panel", () => {
   assert.match(source, /查看原始数据/);
   assert.match(source, /只读工具不会修改任何配置或容器/);
   // The panel loads its catalogue and usage together with the AI settings.
-  assert.match(source, /if \(activeView\.value === "ai"\) \{\n    await refreshAiSettings\(\);\n    await refreshAgentTools\(\);/);
+  assert.match(source, /if \(view === "ai"\) await Promise\.all\(\[refreshAiSettings\(\), refreshAgentTools\(\)\]\);/);
   // Questions are bounded before they leave the browser.
   assert.match(source, /maxlength="500"/);
   assert.match(theme, /\.app-shell \.agent-ask \{/);

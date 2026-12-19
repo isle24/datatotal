@@ -486,6 +486,9 @@
             >
               <RefreshCw :size="18" />
             </button>
+            <button class="ds-icon" aria-label="导出 CSV" title="导出 CSV" :disabled="historyBusy || exporting || !history.points.length" @click="exportHistory">
+              <Download :size="18" />
+            </button>
           </div>
           <div class="ds-history-totals">
             <div>
@@ -504,6 +507,7 @@
             </p>
           </div>
           <TrafficChart
+            v-if="history.points.length"
             :points="historyPoints"
             :dark="dark"
             history
@@ -512,7 +516,7 @@
             label="历史上行与下行流量"
           />
           <p v-if="!history.points.length" class="ds-empty">
-            此时间段暂无已保存的流量，请在有网络活动后等待约 30 秒。
+            {{ historyBusy ? "正在读取流量记录…" : "此时间段暂无已保存的流量，请在有网络活动后等待约 30 秒。" }}
           </p>
         </template>
         <template v-else-if="view === 'system'">
@@ -613,6 +617,7 @@
             type="url"
             placeholder="http://192.168.1.10:8088"
         /></label>
+        <small v-if="profileEditor.id">修改服务地址后需重新登录。仅改名称可保留登录状态。</small>
         <div class="ds-actions">
           <button type="button" class="ds-button" @click="profileEditor = null">
             取消</button
@@ -683,7 +688,8 @@ import {
   Globe,
   Download,
 } from "@lucide/vue";
-import TrafficChart from "./TrafficChart.vue";
+import { localHistoryCsv } from "../utils/history.js";
+import { TrafficChart } from "../components/async-views.js";
 import CommandPalette from "../components/CommandPalette.vue";
 import { safeNavigationUrl } from "../utils/navigation.js";
 const AiSettings = defineAsyncComponent(() => import("./AiSettings.vue"));
@@ -893,7 +899,7 @@ async function saveProfile() {
   profileBusy.value = true;
   await run(async () => {
     const saved = await invoke("save_profile", { ...profileEditor.value });
-    if (source.value === saved.id) {
+    if (source.value === saved.id && currentProfile.value?.url !== saved.url) {
       authenticated.value = false;
       sessionKey.value++;
     }
@@ -985,7 +991,23 @@ async function clearHistory() {
       kind: "warning",
     })
   )
-    await run(() => invoke("clear_local_history"));
+    await run(async () => {
+      await invoke("clear_local_history");
+      resetLocalHistory();
+    });
+}
+const exporting = ref(false);
+async function exportHistory() {
+  exporting.value = true;
+  await run(() => invoke("export_history_csv", { csv: localHistoryCsv(history.value.points) }));
+  exporting.value = false;
+}
+function resetLocalHistory() {
+  historyGeneration++;
+  historyBusy.value = false;
+  history.value = { rx_bytes: 0, tx_bytes: 0, points: [] };
+  historyRange.value = {};
+  lastHistory = 0;
 }
 let historyGeneration = 0,
   lastHistory = 0;
@@ -1093,9 +1115,9 @@ watch(
   },
   { immediate: true },
 );
-watch([period, selected], () => {
-  livePoints.value = [];
-  lastHistory = 0;
+watch([period, selected], ([, nic], [, previous]) => {
+  if (nic !== previous) livePoints.value = [];
+  resetLocalHistory();
   if (
     view.value === "history" &&
     !settingsOpen.value &&

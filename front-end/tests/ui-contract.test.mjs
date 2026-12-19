@@ -43,8 +43,9 @@ test("dashboard UI exposes the refreshed screen contracts", () => {
   assert.match(source, /event\.truncated/);
   assert.match(source, /\/api\/ai\/history/);
   assert.match(source, /清空记录/);
-  assert.match(source, /if \(activeView\.value === "settings"\) refreshDockerContainerOptions\(\)/);
-  assert.match(source, /if \(activeView\.value === "ai"\) \{\n    await refreshAiSettings\(\);/);
+  assert.match(source, /if \(activeView\.value === "settings" && settingsSection\.value === "protection"\) refreshDockerContainerOptions\(\)/);
+  assert.match(source, /if \(section === "protection"\) refreshDockerContainerOptions\(\)/);
+  assert.match(source, /if \(view === "ai"\) await Promise\.all\(\[refreshAiSettings\(\), refreshAgentTools\(\)\]\);/);
   assert.match(source, /setView\("ai"\)/);
   assert.match(source, /manualOnly/);
   assert.match(source, /function dockerNetworkLabel/);

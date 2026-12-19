@@ -9,7 +9,7 @@
 # 用法：
 #   mkdir -p /volume2/docker/nas-traffic-lens/{data,logs}
 #   cp docker-compose.ugreen.yml /volume2/docker/nas-traffic-lens/docker-compose.yml
-#   cd /volume2/docker/nas-traffic-lens && docker compose up -d
+#   在部署环境设置 DASHBOARD_PASSWORD 后，进入该目录执行 docker compose up -d
 services:
   nas-traffic-lens:
     image: isle204/nas-traffic-lens:latest
@@ -23,8 +23,8 @@ services:
     privileged: true
     environment:
       APP_PORT: "8088"
-      # 请改成你自己的密码；留空则不需要登录（不建议暴露到公网）
-      DASHBOARD_PASSWORD: "change-me"
+      # 通过部署环境注入访问密码，缺失或为空时拒绝启动。
+      DASHBOARD_PASSWORD: "${DASHBOARD_PASSWORD:?请在部署环境设置 DASHBOARD_PASSWORD}"
       DB_PATH: /data/traffic.db
       LOG_DIR: /logs
       ENABLE_DOCKER_DISCOVERY: "true"

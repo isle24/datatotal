@@ -7,6 +7,7 @@
 :root .app-shell.nas-native-content {
   --control-line: #82828b;
   --violet: #6d5bd0;
+  --history-orange: #c26114;
   --cyan: var(--rx-color);
   --green: var(--accent);
   --orange: #87591e;
@@ -849,6 +850,7 @@
 :root .app-shell .sidebar > .menu { display: grid; }
 :root .app-shell .mobile-page-select { display: none; }
 :root .app-shell .menu-toggle { display: inline-flex; }
+:root .app-shell .sidebar-tools .mobile-signout { display: none; }
 
 :root .app-shell.is-portal-mode:not(.nas-native-content) { grid-template-columns: minmax(0, 1fr); }
 :root .app-shell.is-portal-mode.menu-open > .sidebar {
@@ -987,9 +989,10 @@
   place-items: center;
   width: 60px;
   height: 60px;
-  border-radius: 50%;
-  border: 1px solid var(--line);
-  color: var(--text);
+  border-radius: var(--radius-xl);
+  background: #145eea;
+  color: white;
+  box-shadow: 0 5px 16px rgb(20 94 234 / .16);
 }
 :root .app-shell .portal-brand h2 { margin: 0; font-size: clamp(2rem, 5.5vw, 3rem); font-weight: 650; letter-spacing: -.04em; }
 :root .app-shell .portal-status {
@@ -1114,16 +1117,22 @@
   font-size: .8125rem;
 }
 :root .app-shell .portal-add:hover { border-color: var(--accent); color: var(--accent); }
-:root .app-shell .portal-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; }
+:root .app-shell .portal-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
 :root .app-shell .portal-links button {
-  border: 0;
-  padding: 4px 2px;
+  gap: 7px;
+  min-height: 42px;
+  padding: 8px 13px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--muted);
-  font-size: .8125rem;
+  color: var(--text);
+  font-size: .875rem;
+  font-weight: 500;
+  justify-content: center;
 }
-:root .app-shell .portal-links button:hover { color: var(--accent); }
-:root .app-shell .portal-hint { margin: 0; color: color-mix(in srgb, var(--muted) 72%, transparent); font-size: .6875rem; }
+:root .app-shell .portal-links svg { color: var(--accent); }
+:root .app-shell .portal-links button:hover { color: var(--accent); border-color: var(--line); background: var(--panel); }
+:root .app-shell .portal-hint { margin: 0; color: var(--muted); font-size: .8125rem; }
 :root .app-shell .portal-hint kbd {
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -1557,4 +1566,101 @@
 :root .app-shell .agent-thinking-steps li.done { color: var(--text); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
 @media (prefers-reduced-motion: reduce) {
   :root .app-shell .agent-thinking-dots i { animation: none; opacity: .8; }
+}
+
+
+/* History, shared by the NAS console and the desktop NAS view. */
+:root[data-theme="dark"] .app-shell { --history-orange: #ffae65; --violet: #b4a3ff; }
+:root .app-shell .main:focus { outline: none; }
+:root .app-shell .history-panel { container-type: inline-size; min-width: 0; --card-pad-bottom: 16px; }
+:root .app-shell .history-empty { --card-pad-bottom: 52px; }
+:root .app-shell .stage-card { --card-pad-bottom: 20px; }
+:root .app-shell .history-panel .card-head { display: flex; justify-content: space-between; align-items: center; }
+:root .app-shell .history-panel .card-actions { width: auto; }
+:root .app-shell .history-panel .history-period button { padding-inline: 16px; }
+:root .app-shell :is(.history-tools, .history-caption, .history-error, .history-actions) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+:root .app-shell :is(.history-tools, .history-caption, .history-error) { padding: 16px 20px; }
+:root .app-shell .history-caption { font-size: .8rem; color: var(--muted); }
+:root .app-shell .history-caption span:last-child { margin-inline-start: auto; }
+:root .app-shell .history-error { color: var(--danger, var(--red)); }
+:root .app-shell .history-empty { display: grid; justify-items: center; text-align: center; gap: 10px; padding: 52px 24px; color: var(--muted); }
+:root .app-shell .history-empty strong { color: var(--text); font-size: 1rem; }
+:root .app-shell .history-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0 20px 14px;
+}
+:root .app-shell .history-metrics > :is(button, div) {
+  display: grid;
+  align-content: center;
+  justify-content: start;
+  min-width: 0;
+  gap: 4px;
+  padding: 12px 14px;
+  color: var(--text);
+  text-align: left;
+  background: var(--panel-soft);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  font-variant-numeric: tabular-nums;
+}
+:root .app-shell .history-metrics button:hover { border-color: var(--series); }
+:root .app-shell .history-metrics button.muted { background: transparent; border-color: var(--line); color: var(--muted); }
+:root .app-shell .history-metrics span { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: .8125rem; }
+:root .app-shell .history-metrics i { width: 10px; height: 10px; background: var(--series); border-radius: 50%; }
+:root .app-shell .history-metrics .muted i { background: transparent; border: 1px solid var(--muted); }
+:root .app-shell .history-metrics strong { font-size: clamp(1rem, 2.3cqw, 1.375rem); font-weight: 600; }
+:root .app-shell .history-panel .ds-chart { width: 100%; height: clamp(270px, 38vw, 420px); padding: 0 6px; }
+:root .app-shell .history-table { max-height: min(60vh, 640px); overflow: auto; padding: 0 20px; }
+:root .app-shell .history-table table { width: 100%; min-width: 0; font-variant-numeric: tabular-nums; }
+:root .app-shell .history-table :is(th, td) { padding: 12px 8px; text-align: right; }
+:root .app-shell .history-table th:first-child { text-align: left; }
+:root .app-shell .history-table thead th { position: sticky; top: 0; background: var(--panel); }
+:root .app-shell .history-table tbody th { color: var(--text); font-weight: 500; background: transparent; }
+:root .app-shell .history-table small { display: none; }
+:root .app-shell .stage-card .info-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 194px), 1fr)); }
+:root .app-shell .stage-card .info-item { font-variant-numeric: tabular-nums; }
+@container (max-width: 640px) {
+  :root .app-shell .history-panel .card-head { flex-wrap: wrap; gap: 14px; align-items: start; }
+  :root .app-shell .history-panel .card-actions { width: 100%; }
+  :root .app-shell .history-panel .history-period { width: 100%; }
+  :root .app-shell .history-panel .history-period button { flex: 1; min-width: 0; padding-inline: 4px; }
+  :root .app-shell .history-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0 14px 12px; }
+  :root .app-shell .history-metrics > :is(button, div) { padding: 10px; }
+  :root .app-shell :is(.history-tools, .history-caption, .history-error) { padding: 14px; }
+  :root .app-shell .history-caption { font-size: .75rem; gap: 4px; }
+  :root .app-shell .history-caption span:last-child { margin-inline-start: 0; }
+  :root .app-shell .history-table { padding: 0 14px; }
+  :root .app-shell .history-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  :root .app-shell .history-table :is(table, tbody) { display: block; }
+  :root .app-shell .history-table tbody tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); padding: 10px 0; border-bottom: 1px solid var(--line); }
+  :root .app-shell .history-table tbody tr > :is(th, td) { display: block; text-align: left; border: 0; padding: 4px 6px; }
+  :root .app-shell .history-table tbody th { grid-column: 1/-1; font-weight: 600; }
+  :root .app-shell .history-table small { display: block; font-size: .75rem; color: var(--muted); }
+}
+@container (max-width: 440px) {
+  :root .app-shell .history-tools > :is(.segmented, .history-actions) { width: 100%; }
+  :root .app-shell .history-tools button { flex: 1; justify-content: center; padding-inline: 6px; min-height: 40px; }
+}
+@media (max-width: 734px) {
+  :root .app-shell .topbar { display: flex; flex-flow: row nowrap; align-items: center; gap: 6px; padding: 7px 9px; margin-bottom: 14px; }
+  :root .app-shell .topbar h2 { font-size: 1.125rem; white-space: nowrap; }
+  :root .app-shell .topbar-description, :root .app-shell .sidebar-tools span,
+  :root .app-shell .top-actions :is(.top-settings, .top-signout) { display: none; }
+  :root .app-shell .topbar .top-actions { display: flex; flex-flow: row nowrap; gap: 2px; }
+  :root .app-shell .top-actions .icon-button { background: transparent; border: 0; }
+  :root .app-shell .top-actions .menu-toggle { order: 1; }
+  :root .app-shell .sidebar-tools .mobile-signout { display: inline-flex; width: auto; margin: 0; }
+  :root .app-shell .sidebar-tools button:last-child { width: 44px; }
+  :root .app-shell .portal-links { display: grid; width: 100%; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  :root .app-shell .portal-links button { flex-direction: column; background: var(--panel-soft); padding: 10px 2px; min-height: 64px; }
+  :root .app-shell .portal-hint :is(span, kbd), :root .app-shell .portal-search kbd { display: none; }
+  :root .app-shell .portal-hint button { min-height: 44px; padding: 8px 14px; color: var(--accent); font-size: .875rem; }
 }

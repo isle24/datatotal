@@ -50,7 +50,7 @@ impl Store {
                 json!({"key":key,"before":self.setting(key)?.unwrap_or(default),"after":value}),
             );
         }
-        let proposal = json!({"id":uuid::Uuid::new_v4().to_string(),"expires":chrono::Utc::now().timestamp()+600,"changes":rows});
+        let proposal = json!({"id":uuid::Uuid::new_v4().to_string(),"expires":crate::unix_seconds()+600,"changes":rows});
         self.set_setting("localAiProposal", &proposal)?;
         Ok(proposal)
     }
@@ -59,7 +59,7 @@ impl Store {
             .setting("localAiProposal")?
             .ok_or("没有待确认的设置建议")?;
         if proposal["id"].as_str() != Some(id)
-            || proposal["expires"].as_i64().unwrap_or(0) < chrono::Utc::now().timestamp()
+            || proposal["expires"].as_i64().unwrap_or(0) < crate::unix_seconds()
         {
             return Err("设置建议已失效，请重新生成".into());
         }
@@ -95,7 +95,7 @@ impl Store {
                 params![
                     id,
                     title.chars().take(80).collect::<String>(),
-                    chrono::Utc::now().timestamp()
+                    crate::unix_seconds()
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -180,7 +180,7 @@ impl Store {
             return Err("本对话已达 400 条消息，请新建对话".into());
         }
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-        let now = chrono::Utc::now().timestamp();
+        let now = crate::unix_seconds();
         tx.execute("INSERT INTO ai_messages(chat_id,role,content,status,model,created) VALUES (?1,?2,?3,?4,?5,?6)", params![chat,role,content,status,model,now]).map_err(|e| e.to_string())?;
         let id = tx.last_insert_rowid();
         tx.execute(

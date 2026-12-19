@@ -1,9 +1,9 @@
 <template>
   <div class="app-shell" :class="{ 'nas-native-content': native, 'menu-open': menuOpen, 'is-portal-mode': activeView === 'home' }">
-    <a v-if="!native" class="skip-link" href="#main">跳到主要内容</a>
+    <a v-if="!native" class="skip-link" href="#main" @click.prevent="mainPanel?.focus()">跳到主要内容</a>
     <div v-if="!native && toast" class="toast console-toast glass-surface" role="status">{{ toast }}</div>
     <div v-if="!native" class="sidebar-backdrop" :class="{ show: menuOpen }" @click="closeMenu"></div>
-    <aside v-if="!native" class="sidebar" :class="{ 'sidebar-open': menuOpen }">
+    <aside v-if="!native" ref="sidebar" class="sidebar" aria-label="页面菜单" :class="{ 'sidebar-open': menuOpen }">
       <div class="brand">
         <div class="brand-mark"><Activity :size="22" /></div>
         <div>
@@ -18,12 +18,13 @@
         </button>
       </nav>
       <div class="sidebar-tools">
+        <button v-if="overview?.authEnabled" type="button" class="mobile-signout" @click="logout"><LogOut :size="16" />退出登录</button>
         <span>按 <kbd>m</kbd> 显示或隐藏菜单</span>
         <button type="button" title="收起菜单" @click="closeMenu"><X :size="15" /></button>
       </div>
     </aside>
 
-    <main class="main" id="main">
+    <main ref="mainPanel" class="main" id="main" tabindex="-1" :inert="overlayMenu">
       <header v-if="!native && activeView !== 'home'" class="topbar">
         <div>
           <p class="topbar-description">{{ subtitle }}</p>
@@ -42,10 +43,10 @@
           <button class="icon-button" type="button" title="刷新" @click="refreshActive">
             <RefreshCw :size="18" />
           </button>
-          <button class="icon-button" type="button" title="设置" @click="setView('settings')">
+          <button class="icon-button top-settings" type="button" title="设置" @click="setView('settings')">
             <Settings :size="18" />
           </button>
-          <button v-if="overview?.authEnabled" type="button" @click="logout">退出</button>
+          <button v-if="overview?.authEnabled" class="top-signout" type="button" @click="logout">退出</button>
         </div>
       </header>
       <div v-if="requestError" class="request-error" role="alert"><CircleAlert :size="18" /><span>{{ requestError }}</span><button type="button" @click="refreshActive"><RefreshCw :size="15" />重试</button></div>
@@ -81,7 +82,7 @@
           </MetricCard>
         </div>
         <section class="card live-traffic-chart">
-          <CardHead title="公网实时趋势" :meta="overviewIsFresh ? '正在采集' : '等待数据'" />
+          <CardHead title="公网实时趋势" :meta="overviewStatusLabel" />
           <TrafficChart :points="liveWanPoints" :dark="theme === 'dark'" label="公网实时上下行速率" />
         </section>
 
@@ -118,6 +119,20 @@
           </section>
         </div>
         </slot>
+        <section v-if="typeof stage?.paused === 'boolean'" ref="stageCard" class="card stage-card" tabindex="-1">
+          <CardHead title="阶段统计" :meta="stage.active ? '统计中' : stage.paused ? '已暂停' : '未开始'">
+            <button type="button" :disabled="stageBusy || !overviewFresh" @click="changeStage(stage.active ? 'stop' : stage.paused ? 'resume' : 'start')">
+              <Pause v-if="stage.active" :size="16" /><Play v-else :size="16" />
+              {{ stage.active ? '暂停统计' : stage.paused ? '继续统计' : '开始统计' }}
+            </button>
+            <button type="button" :disabled="stageBusy || !overviewFresh || !(stage.active || stage.paused)" @click="changeStage('reset')"><RotateCcw :size="16" />清零</button>
+          </CardHead>
+          <div class="info-grid">
+            <InfoItem label="累计时长" :value="formatDuration(stage.durationSeconds)" />
+            <InfoItem label="公网下行 / 上行" :value="`${formatBytes(stage.wan.rxBytes)} / ${formatBytes(stage.wan.txBytes)}`" />
+            <InfoItem label="内网下行 / 上行" :value="`${formatBytes(stage.lan.rxBytes)} / ${formatBytes(stage.lan.txBytes)}`" />
+          </div>
+        </section>
       </section>
 
       <section v-if="activeView === 'interfaces'" class="view">
@@ -166,22 +181,10 @@
       </section>
 
       <section v-if="activeView === 'history'" class="view">
-        <section class="card">
-          <CardHead title="历史统计" meta="公网/内网分色平滑曲线">
-            <div class="segmented spring-segments" role="group" aria-label="历史统计范围" :style="{ '--segment-count': historyPeriods.length, '--segment-index': historyPeriods.findIndex(item => item.key === historyPeriod) }">
-              <button v-for="item in historyPeriods" :key="item.key" type="button" :aria-pressed="historyPeriod === item.key" :class="{ active: historyPeriod === item.key }" @click="refreshHistory(item.key)">{{ item.label }}</button>
-            </div>
-            <button type="button" :disabled="aiLoading" @click="analyzeWithAi('history')"><Sparkles :size="16" />AI 分析</button>
-          </CardHead>
-          <div class="history-cards">
-            <InfoItem label="公网下行" :value="formatBytes(historyTotals.wan?.rxBytes)" />
-            <InfoItem label="公网上行" :value="formatBytes(historyTotals.wan?.txBytes)" />
-            <InfoItem label="内网下行" :value="formatBytes(historyTotals.lan?.rxBytes)" />
-            <InfoItem label="内网上行" :value="formatBytes(historyTotals.lan?.txBytes)" />
-          </div>
-          <div ref="historyChartEl" class="history-chart"></div>
-          <p class="refresh-note">{{ historyLoading ? '正在更新，当前显示上次结果' : (historyUpdatedAt ? `更新于 ${formatDate(historyUpdatedAt)} · 每 30 秒刷新` : '等待历史数据') }}</p>
-        </section>
+        <HistoryPanel :period="historyPeriod" :data="historyData" :loading="historyLoading"
+          :updated="historyUpdatedAt ? formatDate(historyUpdatedAt) : ''" :error="historyError"
+          :dark="theme === 'dark'" :ai-loading="aiLoading" :format-bytes="formatBytes" :save-csv="transport.saveCsv"
+          @refresh="refreshHistory" @analyze="analyzeWithAi('history')" @message="showToast" />
       </section>
 
       <section v-if="activeView === 'processes'" class="view">
@@ -565,7 +568,7 @@
           <div class="ai-center-status">
             <span :class="['live-dot', { pending: !(aiForm.enabled && aiForm.keyConfigured) }]" aria-hidden="true"></span>
             <strong>{{ aiForm.enabled && aiForm.keyConfigured ? `已连接 · ${aiForm.model || "默认模型"}` : "请先配置 AI" }}</strong>
-            <button v-if="!(aiForm.enabled && aiForm.keyConfigured)" type="button" @click="setView('settings')"><Settings :size="15" />去设置</button>
+            <button v-if="!(aiForm.enabled && aiForm.keyConfigured)" type="button" @click="openSettings('ai')"><Settings :size="15" />去设置</button>
           </div>
         </section>
         <section class="ai-chat card">
@@ -707,7 +710,7 @@
 
       <section v-if="activeView === 'settings'" class="view settings-workspace" :aria-busy="settingsLoading">
         <nav class="settings-tabs" aria-label="设置功能分区">
-          <button v-for="section in settingsSections" :key="section.key" type="button" class="settings-tab" :class="{ active: settingsSection === section.key }" :aria-current="settingsSection === section.key ? 'page' : undefined" @click="settingsSection = section.key">
+          <button v-for="section in settingsSections" :key="section.key" type="button" class="settings-tab" :class="{ active: settingsSection === section.key }" :aria-current="settingsSection === section.key ? 'page' : undefined" @click="openSettings(section.key)">
             {{ section.label }}<span v-if="sectionDirty(section.key)" aria-label="有未保存修改">•</span>
           </button>
         </nav>
@@ -781,8 +784,13 @@
           <div class="form-grid ai-form-grid">
             <div class="field-block"><span>启用 AI 分析</span><label class="switch"><input v-model="aiForm.enabled" type="checkbox" />允许按需请求</label></div>
             <label>AI 厂商<select v-model="aiForm.provider" @change="applyAiProviderPreset"><option v-for="provider in providerPresets" :key="provider.value" :value="provider.value">{{ provider.label }}</option></select></label>
-            <label>Base URL<input v-model="aiForm.baseUrl" type="url" placeholder="https://api.openai.com/v1" /></label>
-            <label>API Key<input v-model="aiForm.apiKey" type="password" autocomplete="off" :placeholder="aiForm.keyConfigured ? aiForm.apiKeyMasked : '填写后保存，前端只显示掩码'" /></label>
+            <label>Base URL<input v-model="aiForm.baseUrl" type="url" @input="aiForm.apiKey = ''; aiModels = []" placeholder="https://api.openai.com/v1" /></label>
+            <div class="field-block">
+              <label>API Key<input v-model.trim="aiForm.apiKey" :disabled="aiForm.clearApiKey" type="password" autocomplete="off"
+                :placeholder="aiForm.keyConfigured ? '已保存，原地址留空保留' : '输入服务商提供的密钥'" /></label>
+              <label v-if="aiForm.keyConfigured && settings?.capabilities?.clearAiKey" class="switch"><input v-model="aiForm.clearApiKey" type="checkbox" />保存时清除原密钥</label>
+              <small v-if="aiForm.keyConfigured" class="field-hint">更换厂商或服务地址后，请重新填写密钥。</small>
+            </div>
             <div class="field-block">
               <span>模型</span>
               <select v-if="aiModels.length" v-model="aiModelChoice" aria-label="选择 AI 模型"><option v-for="model in aiModels" :key="model.id" :value="model.id">{{ model.name || model.id }}</option><option value="__manual__">手动填写其他型号</option></select>
@@ -952,10 +960,22 @@
                 <div class="form-grid mini">
                   <label>渠道名称<input v-model="channel.name" /></label>
                   <div class="field-block"><span>状态</span><label class="switch"><input v-model="channel.enabled" type="checkbox" />启用</label></div>
-                <label>类型<select v-model="channel.type"><option value="webhook">Webhook</option><option value="iyuu">IYUU</option><option value="meow">MeoW</option></select></label>
-                <label>{{ channel.type === 'webhook' ? 'Webhook 通知地址' : '自定义服务地址（可选）' }}<input v-model="channel.url" type="url" :placeholder="channel.type === 'webhook' ? 'https://…' : '留空使用服务商默认地址'" /></label>
-                <label v-if="channel.type !== 'webhook'">{{ channel.type === 'iyuu' ? 'IYUU Token' : 'MeoW 昵称' }}<input v-model="channel.token" :type="channel.type === 'iyuu' ? 'password' : 'text'" autocomplete="off" placeholder="IYUU token 或 MeoW 昵称" /></label>
-              </div>
+                <label>类型<select v-model="channel.type" @change="resetChannelTarget(channel)"><option value="webhook">Webhook</option><option value="iyuu">IYUU</option><option value="meow">MeoW</option></select></label>
+                <div class="field-block">
+                  <label>{{ channel.type === 'webhook' ? 'Webhook 通知地址' : '自定义服务地址（可选）' }}
+                    <input v-model.trim="channel.url" type="url" :disabled="channel.clearUrl" autocomplete="off" spellcheck="false"
+                      :placeholder="channel.urlConfigured ? `${channel.urlHost || '已保存'} · 留空保留` : channel.type === 'webhook' ? 'https://…' : '留空使用服务商默认地址'" />
+                  </label>
+                  <label v-if="channel.urlConfigured" class="switch"><input v-model="channel.clearUrl" type="checkbox" />保存时清除原地址</label>
+                </div>
+                <div v-if="channel.type !== 'webhook'" class="field-block">
+                  <label>{{ channel.type === 'iyuu' ? 'IYUU Token' : 'MeoW 昵称' }}
+                    <input v-model.trim="channel.token" :disabled="channel.clearToken" :type="channel.type === 'iyuu' ? 'password' : 'text'"
+                      autocomplete="off" :placeholder="channel.tokenConfigured ? '已保存，留空保留' : 'IYUU token 或 MeoW 昵称'" />
+                  </label>
+                  <label v-if="channel.tokenConfigured" class="switch"><input v-model="channel.clearToken" type="checkbox" />保存时清除原接收人</label>
+                </div>
+                </div>
                 <details class="advanced-fields"><summary>消息模板与高级选项</summary>
                   <label>跳转 URL 模板<input v-model="channel.urlTemplate" placeholder="可用 {rule_id} 等变量" /></label>
                   <label v-if="channel.msgType === 'html'">HTML 高度（像素）<input v-model.number="channel.htmlHeight" type="number" min="100" max="1200" /></label>
@@ -985,17 +1005,20 @@
       <div class="modal-box">
         <CardHead title="连接与端口" :meta="`${connPagination.total || 0} 条筛选结果`">
           <span class="connection-status" :role="connectionError ? 'alert' : 'status'">{{ connectionError || (connLoading ? '更新中' : '') }}</span>
+          <button type="button" :aria-pressed="connectionPaused" @click="toggleConnectionRefresh">
+            <Play v-if="connectionPaused" :size="16" /><Pause v-else :size="16" />{{ connectionPaused ? '恢复刷新' : '暂停刷新' }}
+          </button>
           <button type="button" @click="connectionDialog?.close()"><X :size="16" />关闭</button>
         </CardHead>
         <div class="connection-filters">
           <label>数据来源<select v-model="connFilters.mode" @change="refreshConnections(true)"><option value="capture">抓包归因</option><option value="conntrack">路由器口径</option></select></label>
-          <label>网卡<select v-model="connFilters.iface" @change="refreshConnections(true)"><option value="all">全部网卡</option><option v-for="name in interfaceNames" :key="name" :value="name">{{ name }}</option></select></label>
+          <label v-if="connFilters.mode === 'capture'">网卡<select v-model="connFilters.iface" @change="refreshConnections(true)"><option value="all">全部网卡</option><option v-for="name in interfaceNames" :key="name" :value="name">{{ name }}</option></select></label>
           <label>网络范围<select v-model="connFilters.scope" @change="refreshConnections(true)"><option value="all">全部范围</option><option value="wan">公网</option><option value="lan">内网</option></select></label>
           <label>连接协议<select v-model="connFilters.proto" @change="refreshConnections(true)"><option value="all">全部协议</option><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
           <label>流量方向<select v-model="connFilters.direction" @change="refreshConnections(true)"><option value="all">全部方向</option><option value="rx">下行</option><option value="tx">上行</option></select></label>
           <label>源地址 / 端口<input v-model="connFilters.source" placeholder="源 IP/端口" @input="debounceConnections" /></label>
           <label>目标地址 / 端口<input v-model="connFilters.dest" placeholder="目标 IP/端口" @input="debounceConnections" /></label>
-          <label>进程或容器名称<input v-model="connFilters.owner" placeholder="进程/容器" @input="debounceConnections" /></label>
+          <label>进程、PID 或容器<input v-model="connFilters.owner" placeholder="名称、PID、镜像或备注" @input="debounceConnections" /></label>
           <label>最小流量（MB）<input v-model.number="connFilters.minBytes" type="number" min="0" placeholder="最小 MB" @input="debounceConnections" /></label>
           <label>最短连接时间（秒）<input v-model.number="connFilters.minDuration" type="number" min="0" placeholder="最小秒" @input="debounceConnections" /></label>
           <button type="button" @click="resetConnectionFilters">重置筛选</button>
@@ -1018,7 +1041,7 @@
                 <td>{{ formatDuration(item.durationSeconds) }}</td>
                 <td><button v-if="item.process?.container?.labelKey" type="button" @click="editLabel(item.process.container.labelKey, item.process.container.label)">备注</button><span v-else>-</span></td>
               </tr>
-              <tr v-if="!connections.length"><td colspan="11" class="empty">暂无连接数据</td></tr>
+              <tr v-if="!connections.length"><td colspan="11" class="empty">{{ connLoading ? '正在读取连接…' : connectionError ? '未能读取连接' : '没有符合当前筛选条件的连接' }}</td></tr>
             </tbody>
           </table>
         </div>
@@ -1071,7 +1094,7 @@
       </div>
     </dialog>
     <ConfirmDialog ref="confirmDialog" />
-    <CommandPalette ref="commandPalette" :items="commandItems" :busy="portalLoading || dockerListLoading" @select="selectCommand" />
+    <CommandPalette ref="commandPalette" :items="commandOpen ? commandItems : []" @closed="commandOpen = false" :busy="portalLoading || dockerListLoading" @select="selectCommand" />
   </div>
 </template>
 
@@ -1084,20 +1107,17 @@ import HomePortalView from "./components/HomePortalView.vue";
 import CommandPalette from "./components/CommandPalette.vue";
 import SpotlightCard from "./components/SpotlightCard.vue";
 import TrafficOverviewHero from "./components/TrafficOverviewHero.vue";
-import TrafficChart from "./desktop/TrafficChart.vue";
+import { NavigationView, TrafficChart } from "./components/async-views.js";
+import HistoryPanel from "./components/HistoryPanel.vue";
 import "./styles/console-theme.css";
 import { selectionForRule, applyContainerSelection, switchProtectionScope } from "./utils/container-selection.js";
 import { createSettingsDrafts, notificationMode, monitorPayload, validateContainerRules,
-  validateMonitorRules, validateChannels, connectionDefaults, validateTimeRange,
+  validateMonitorRules, validateChannels, channelsPayload, connectionDefaults, validateTimeRange,
   rulesPayloadWithRevision, settingsSaveError } from "./utils/settings-ux.js";
 const transport = inject("trafficTransport", browserTransport);
 let disposed = false;
 import { createLatestRequest, createPollLoop } from "./utils/requests.js";
 import { vStackMotion } from "./utils/stack-motion.js";
-import { LineChart } from "echarts/charts";
-import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
-import * as echarts from "echarts/core";
-import { CanvasRenderer } from "echarts/renderers";
 import { renderMarkdown } from "./utils/markdown.js";
 import { temperatureGroupKey, fanCardKey, maxTemperature, hottestTemperatureItem, temperatureLimit,
   temperatureBarWidth, hottestTemperatureGroup, fanPeakRpm,
@@ -1134,6 +1154,8 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Play,
+  Pause,
   RotateCcw,
   Save,
   Search,
@@ -1150,7 +1172,6 @@ import {
   X,
 } from "@lucide/vue";
 
-echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer]);
 
 const MetricCard = defineComponent({
   props: { title: String, value: String, accent: String, wide: Boolean },
@@ -1261,20 +1282,12 @@ const dockerStateMetaMap = {
   dead: { key: "error", label: "异常", icon: CircleOff },
   manual: { key: "manual", label: "手动配置", icon: Pencil },
 };
-const historyPeriods = [
-  { key: "day", label: "今日" },
-  { key: "week", label: "本周" },
-  { key: "month", label: "本月" },
-  { key: "year", label: "今年" },
-];
-
 const props = defineProps({ native: Boolean, view: String, targetName: String, themeMode: String });
 const emit = defineEmits(['view', 'toast', 'toggle-menu']);
 const activeView = ref(props.view || (props.native ? "overview" : "home"));
 watch(() => props.view, view => { if (view && view !== activeView.value) setView(view); });
-watch(() => props.native, () => nextTick(handleResize));
+const mainPanel = ref(null);
 defineExpose({ refresh: refreshActive, openCommandPalette });
-import NavigationView from './components/NavigationView.vue';
 import { navigationRepository } from './api/navigation.js';
 import { dockerBookmark, navigationIcon, safeNavigationUrl, serviceUrl } from './utils/navigation.js';
 const bookmarks = navigationRepository(api, transport);
@@ -1292,6 +1305,21 @@ function defaultMenuOpen(view) {
 }
 const phoneMenu = window.matchMedia("(max-width: 734px)");
 const menuOpen = ref(defaultMenuOpen(activeView.value));
+const sidebar = ref(null);
+const smallScreen = ref(phoneMenu.matches);
+const overlayMenu = computed(() => !props.native && menuOpen.value && (activeView.value === "home" || smallScreen.value));
+let menuTrigger;
+watch(overlayMenu, async open => {
+  if (open) {
+    menuTrigger = document.activeElement;
+    await nextTick();
+    sidebar.value?.querySelector('[aria-current="page"]')?.focus();
+  } else {
+    await nextTick();
+    if (menuTrigger?.isConnected) menuTrigger.focus({ preventScroll: true });
+    menuTrigger = null;
+  }
+});
 const overview = ref(null);
 const overviewFresh = ref(false);
 const liveWanPoints = ref([]);
@@ -1306,6 +1334,7 @@ const connPagination = ref({ total: 0, page: 1, pages: 1 });
 const connOffset = ref(0);
 const connLimit = 80;
 const connLoading = ref(false);
+const connectionPaused = ref(false);
 const connectionError = ref("");
 const interfaceView = ref("physical");
 const ifaceFilter = ref("all");
@@ -1373,6 +1402,7 @@ const aiForm = reactive({
   provider: "openai",
   baseUrl: "https://api.openai.com/v1",
   apiKey: "",
+  clearApiKey: false,
   apiKeyMasked: "",
   keyConfigured: false,
   model: "gpt-4o-mini",
@@ -1395,23 +1425,21 @@ const aiWarning = ref("");
 const aiLoading = ref(false);
 const aiHistoryLoaded = ref(false);
 let aiHistoryPromise = null;
-const historyChartEl = ref(null);
+const historyError = ref("");
+const stage = computed(() => overview.value?.stageSummary);
+const stageBusy = ref(false);
+const stageCard = ref(null);
 const connectionDialog = ref(null);
 const dockerEditDialog = ref(null);
 const dockerIcons = ref([]);
 const dockerEditor = reactive({ id: "", name: "", icon: "", iconKey: "", ports: [] });
-let historyChart = null;
 let viewTimer = null;
 let connectionTimer = null;
 let dockerTimer = null;
 let connectionDebounce = null;
-let overviewLoading = false;
+const overviewRequest = createLatestRequest();
 let systemLoading = false;
 let dockerLoading = false;
-const handleResize = () => {
-  historyChart?.resize();
-};
-
 const connFilters = reactive(connectionDefaults());
 
 const currentTitle = computed(() => navItems.find((item) => item.key === activeView.value)?.label || "首页");
@@ -1420,11 +1448,17 @@ const summary = computed(() => overview.value?.summary || {});
 const connectionSummary = computed(() => overview.value?.connectionSummary || {});
 const lastUpdated = computed(() => (overview.value?.timestamp ? new Date(overview.value.timestamp * 1000).toLocaleTimeString() : "-"));
 const overviewIsFresh = computed(() => {
-  if (!overviewFresh.value || !overview.value) return false;
+  if (!overviewFresh.value || !overview.value || overview.value.capture?.ready === false) return false;
   const timestamp = Number(overview.value.timestamp || 0);
   return !timestamp || (Date.now() / 1000 - timestamp) <= 10;
 });
 const overviewStatusLabel = computed(() => {
+  const capture = overview.value?.capture;
+  if (overviewFresh.value && capture?.ready === false) {
+    if (capture.mode === "off") return "抓包已关闭";
+    if (capture.mode === "low") return "低负载模式";
+    return "抓包未就绪";
+  }
   if (overviewIsFresh.value) return "采集正常";
   return overview.value ? "采集延迟" : "连接中";
 });
@@ -1437,7 +1471,6 @@ const connectionSourceLabel = computed(() => {
 const captureHint = computed(() => `抓包接口：${(snapshot.value?.captureInterfaces || overview.value?.captureInterfaces || []).join("、") || "-"}`);
 const interfaceNames = computed(() => Object.keys(snapshot.value?.interfaces || {}).sort());
 const filteredInterfaces = computed(() => Object.entries(snapshot.value?.interfaces || {}).filter(([name]) => ifaceFilter.value === "all" || name === ifaceFilter.value));
-const historyTotals = computed(() => historyData.value?.totals || {});
 const dockerContainers = computed(() => {
   const keyword = dockerSearch.value.trim().toLowerCase();
   return (dockerData.value?.containers || []).filter((container) => {
@@ -1472,6 +1505,7 @@ const portalError = ref("");
 const portalLoading = ref(false);
 const homePortal = ref(null);
 const commandPalette = ref(null);
+const commandOpen = ref(false);
 let portalLoaded = false;
 
 async function loadPortalServices() {
@@ -1525,6 +1559,12 @@ const commandItems = computed(() => [
   ...navItems.filter(page => !props.native || page.key !== "home").map(page => ({
     id: `page-${page.key}`, kind: "页面", label: page.label, icon: page.icon, searchText: page.key, page,
   })),
+  { id: "connections", kind: "操作", label: "查看连接与端口", icon: Network, searchText: "进程 PID 连接明细" },
+  ...(typeof stage.value?.paused === "boolean" ? [{ id: "stage", kind: "操作", label: "查看阶段统计", icon: Activity, searchText: "累计 暂停 继续 清零" }] : []),
+  ...settingsSections.map(section => ({
+    id: `settings-${section.key}`, kind: "设置", label: section.label, icon: Settings,
+    searchText: section.description, section: section.key,
+  })),
   ...portalEntries.value.map(entry => ({
     id: `service-${entry.id}`, kind: "服务", label: entry.name, detail: portalAddress(entry.url),
     searchText: `${entry.url} ${entry.notes || ""} ${entry.group || ""}`, icon: Globe, entry,
@@ -1538,12 +1578,22 @@ const navigationContainerStates = computed(() => Object.fromEntries(
   (dockerData.value?.containers || []).map(container => [container.name, dockerStateMeta(container.state).label]),
 ));
 function openCommandPalette() {
+  commandOpen.value = true;
   commandPalette.value?.open();
   loadPortalServices();
   refreshDocker(false, true).catch(error => console.warn("load command containers failed", error));
 }
 function selectCommand(item) {
-  if (item.page) navigate(item.page.key);
+  if (item.id === "connections") openConnections();
+  else if (item.id === "stage") {
+    if (activeView.value !== "overview") navigate("overview");
+    nextTick(() => {
+      stageCard.value?.scrollIntoView({ block: "center" });
+      stageCard.value?.focus({ preventScroll: true });
+    });
+  }
+  else if (item.section) openSettings(item.section);
+  else if (item.page) navigate(item.page.key);
   else if (item.entry) openPortalService(item.entry);
   else if (item.container) {
     dockerSearch.value = item.container.name;
@@ -1566,7 +1616,7 @@ function submitPortalSearch() {
 const portalStatusLine = computed(() => {
   const wan = summary.value.wan || {};
   const parts = [overviewStatusLabel.value];
-  if (overview.value) {
+  if (overview.value && overviewIsFresh.value) {
     parts.push(`↓${formatRate(wan.rxBps)} ↑${formatRate(wan.txBps)}`);
     parts.push(`${connectionSummary.value.wan || 0} 个公网连接`);
   }
@@ -1890,7 +1940,17 @@ function containerProtectionSummary(rule = {}) {
   const action = containerProtectionActions.find((item) => item.value === rule.action)?.label || "重启";
   return `${target} · ${logic} · ${rule.conditions?.length || 0} 条 · ${action}`;
 }
+function resetChannelTarget(channel) {
+  const saved = settings.value?.monitor?.channels?.find(item => item.id === channel.id && item.type === channel.type);
+  Object.assign(channel, {
+    url: saved?.url || "", token: saved?.token || "", urlHost: saved?.urlHost,
+    urlConfigured: saved?.urlConfigured, tokenConfigured: saved?.tokenConfigured,
+    clearUrl: false, clearToken: false,
+  });
+}
 function channelAddressSummary(channel) {
+  if (channel.urlConfigured && !channel.url) return channel.urlHost || "已配置接收地址";
+  if (channel.type === "webhook" && !channel.url) return "未填写通知地址";
   if (!channel.url) return '服务商默认地址';
   try { return new URL(channel.url).hostname; } catch { return '自定义通知地址'; }
 }
@@ -1998,23 +2058,37 @@ async function streamApi(url, options, onEvent) {
   return completed;
 }
 async function refreshOverview() {
-  if (overviewLoading) return;
-  overviewLoading = true;
+  if (overviewRequest.busy) return;
   try {
-    overview.value = await api(`/api/overview?interfaces=${encodeURIComponent(interfaceView.value)}`);
-    overviewFresh.value = true;
-    const data = overview.value;
-    if (overviewIsFresh.value && data.summary?.wan && data.timestamp && data.timestamp > (liveWanPoints.value.at(-1)?.timestamp || 0)) {
-      const { rxBps: rx, txBps: tx } = data.summary.wan;
-      const previous = liveWanPoints.value.at(-1);
-      const gap = previous && data.timestamp - previous.timestamp > 15 ? [{ timestamp: data.timestamp - 1, rx: null, tx: null }] : [];
-      liveWanPoints.value = [...liveWanPoints.value, ...gap, { timestamp: data.timestamp, rx, tx }].slice(-60);
-    }
+    await overviewRequest.run(signal => api(`/api/overview?interfaces=${encodeURIComponent(interfaceView.value)}`, { signal }), applyOverview);
   } catch (error) {
     overviewFresh.value = false;
     console.warn("load overview failed", error);
+  }
+}
+function applyOverview(data) {
+  overview.value = data;
+  overviewFresh.value = true;
+  if (overviewIsFresh.value && data.summary?.wan && data.timestamp && data.timestamp > (liveWanPoints.value.at(-1)?.timestamp || 0)) {
+    const { rxBps: rx, txBps: tx } = data.summary.wan;
+    const previous = liveWanPoints.value.at(-1);
+    const gap = previous && data.timestamp - previous.timestamp > 15 ? [{ timestamp: data.timestamp - 1, rx: null, tx: null }] : [];
+    liveWanPoints.value = [...liveWanPoints.value, ...gap, { timestamp: data.timestamp, rx, tx }].slice(-60);
+  }
+}
+async function changeStage(action) {
+  if (stageBusy.value) return;
+  if (action === "reset" && !await confirmAction("清零本阶段的累计时长和流量？历史记录会保留，阶段会按自动开始设置重新计时。")) return;
+  stageBusy.value = true;
+  try {
+    await api(`/api/stage/${action}`, { method: "POST", localError: true });
+    showToast({ start: "已开始统计", stop: "阶段统计已暂停", resume: "已继续累计", reset: "本阶段已清零" }[action]);
+  } catch (error) {
+    showToast(error.name === "AbortError" ? "操作超时，正在核对阶段状态" : error.message);
   } finally {
-    overviewLoading = false;
+    overviewRequest.cancel();
+    await refreshOverview();
+    stageBusy.value = false;
   }
 }
 async function refreshInterfaces() {
@@ -2023,15 +2097,21 @@ async function refreshInterfaces() {
   finally { interfacesLoading.value = false; }
 }
 async function refreshHistory(period = historyPeriod.value) {
+  if (period !== historyPeriod.value) {
+    historyData.value = null;
+    historyUpdatedAt.value = null;
+    historyError.value = "";
+  }
   historyPeriod.value = period;
   historyLoading.value = true;
   try {
-    await historyRequest.run((signal) => api(`/api/history?period=${encodeURIComponent(period)}`, { signal }), async (data) => {
+    await historyRequest.run(signal => api(`/api/history?period=${period}`, { signal, localError: true }), data => {
       historyData.value = data;
       historyUpdatedAt.value = Date.now() / 1000;
-      await nextTick();
-      renderHistoryChart();
+      historyError.value = "";
     });
+  } catch (error) {
+    historyError.value = error.name === "AbortError" ? "读取超时" : "历史记录读取失败";
   } finally {
     historyLoading.value = historyRequest.busy;
   }
@@ -2074,8 +2154,8 @@ function acceptSettings(data, forceGroups = [], submitted = {}) {
   if (data.monitor?.containerRules) incoming.protection = data.monitor.containerRules.map(normalizeContainerRuleForm);
   if (data.monitor?.channels) incoming.channels = data.monitor.channels;
   if (data.runtime) incoming.runtime = data.runtime;
-  if (data.ai) incoming.ai = { ...data.ai, apiKey: '' };
-  const revisions = { monitor: data.monitor?.rulesRevision, protection: data.monitor?.containerRulesRevision };
+  if (data.ai) incoming.ai = { ...data.ai, apiKey: '', clearApiKey: false };
+  const revisions = { monitor: data.monitor?.rulesRevision, protection: data.monitor?.containerRulesRevision, channels: data.monitor?.channelsRevision };
   for (const [group, value] of Object.entries(incoming)) {
     const result = submitted[group]
       ? settingsDrafts.applySaved(group, value, settingsDraftValue(group), submitted[group], revisions[group])
@@ -2093,7 +2173,7 @@ async function refreshSettings(forceGroups = []) {
   settingsLoading.value = true;
   try { acceptSettings(await api('/api/settings'), forceGroups); }
   finally { settingsLoading.value = false; }
-  if (activeView.value === "settings") refreshDockerContainerOptions();
+  if (activeView.value === "settings" && settingsSection.value === "protection") refreshDockerContainerOptions();
   return true;
 }
 async function discardSettingsDraft() {
@@ -2110,7 +2190,7 @@ async function saveSettingsGroup(group, action, validation = '') {
   settingsSaving[group] = true;
   const submitted = JSON.parse(JSON.stringify(settingsDraftValue(group)));
   try { acceptSettings(await action(), [group], { [group]: submitted }); settingsConflicts[group] = false; showToast(`${settingsSections.find(s => s.key === group)?.label || '设置'}已保存${sectionDirty(group) ? '，还有新的未保存修改' : ''}`); return true; }
-  catch (error) { settingsErrors[group] = settingsSaveError(error, group, formatValidationError(error)); settingsConflicts[group] = error?.status === 409 && ['monitor', 'protection'].includes(group); return false; }
+  catch (error) { settingsErrors[group] = settingsSaveError(error, group, formatValidationError(error)); settingsConflicts[group] = error?.status === 409 && ['monitor', 'protection', 'channels'].includes(group); return false; }
   finally { settingsSaving[group] = false; }
 }
 async function refreshAlertHistory() {
@@ -2351,6 +2431,8 @@ async function applyAiConfiguration() {
   }
 }
 function applyAiProviderPreset() {
+  aiForm.apiKey = "";
+  aiModels.value = [];
   const preset = providerPresets.find((item) => item.value === aiForm.provider);
   if (!preset) return;
   aiForm.baseUrl = preset.baseUrl;
@@ -2384,7 +2466,7 @@ async function readAiModels() {
         enabled: Boolean(aiForm.enabled),
         provider: aiForm.provider || "openai",
         baseUrl: String(aiForm.baseUrl || "").trim(),
-        apiKey: aiForm.apiKey,
+        apiKey: aiForm.clearApiKey ? "" : aiForm.apiKey, clearApiKey: aiForm.clearApiKey,
         model: String(aiForm.model || "").trim(),
         timeoutSeconds: clampNumber(aiForm.timeoutSeconds, 5, 180, 60),
         maxTokens: clampNumber(aiForm.maxTokens, 128, 393216, 1200),
@@ -2553,6 +2635,8 @@ async function refreshVisibleDockerStats() {
   }
 }
 async function refreshConnections(resetPage = false) {
+  clearTimeout(connectionDebounce);
+  connectionDebounce = null;
   if (resetPage) connOffset.value = 0;
   connLoading.value = true;
   try {
@@ -2571,7 +2655,17 @@ async function refreshConnections(resetPage = false) {
       limit: String(connLimit),
       offset: String(connOffset.value),
     });
-    await connectionRequest.run((signal) => api(`/api/connections?${params.toString()}`, { signal }), (data) => {
+    await connectionRequest.run(async signal => {
+      const load = () => api(`/api/connections?${params.toString()}`, { signal, localError: true });
+      const data = await load();
+      const pages = Math.max(1, data.pagination?.pages || 1);
+      if (connOffset.value && !data.connections?.length && connOffset.value >= pages * connLimit) {
+        connOffset.value = (pages - 1) * connLimit;
+        params.set("offset", String(connOffset.value));
+        return load();
+      }
+      return data;
+    }, (data) => {
       connections.value = data.connections || [];
       connPagination.value = data.pagination || {};
       connectionError.value = "";
@@ -2582,30 +2676,6 @@ async function refreshConnections(resetPage = false) {
     connLoading.value = connectionRequest.busy;
   }
 }
-function renderHistoryChart() {
-  if (!historyChartEl.value) return;
-  if (historyChart && historyChart.getDom() !== historyChartEl.value) {
-    historyChart.dispose();
-    historyChart = null;
-  }
-  if (!historyChart) historyChart = echarts.init(historyChartEl.value);
-  const buckets = historyData.value?.buckets || [];
-  historyChart.setOption({
-    color: ["#2f80ed", "#f2994a", "#00a8c8", "#6d5bd0"],
-    tooltip: { trigger: "axis", valueFormatter: (value) => formatBytes(value) },
-    legend: { top: 8, textStyle: { color: theme.value === "dark" ? "#cbd5e1" : "#475569" } },
-    grid: { left: 52, right: 24, top: 52, bottom: 36 },
-    xAxis: { type: "category", boundaryGap: false, data: buckets.map((item) => item.label), axisLine: { lineStyle: { color: "#94a3b8" } } },
-    yAxis: { type: "value", axisLabel: { formatter: (value) => formatBytes(value) }, splitLine: { lineStyle: { color: theme.value === "dark" ? "#273244" : "#e2e8f0" } } },
-    series: [
-      { name: "公网下行", type: "line", smooth: true, areaStyle: { opacity: 0.08 }, data: buckets.map((item) => item.wan?.rxBytes || 0) },
-      { name: "公网上行", type: "line", smooth: true, areaStyle: { opacity: 0.08 }, data: buckets.map((item) => item.wan?.txBytes || 0) },
-      { name: "内网下行", type: "line", smooth: true, areaStyle: { opacity: 0.05 }, data: buckets.map((item) => item.lan?.rxBytes || 0) },
-      { name: "内网上行", type: "line", smooth: true, areaStyle: { opacity: 0.05 }, data: buckets.map((item) => item.lan?.txBytes || 0) },
-    ],
-  }, true);
-  requestAnimationFrame(() => historyChart?.resize());
-}
 function toggleMenu() {
   menuOpen.value = !menuOpen.value;
 }
@@ -2613,18 +2683,19 @@ function closeMenu() {
   menuOpen.value = false;
 }
 function syncMenuToViewport() {
+  smallScreen.value = phoneMenu.matches;
   menuOpen.value = defaultMenuOpen(activeView.value);
 }
 function handleMenuKeydown(event) {
   if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
-  if (event.key === "Escape" && menuOpen.value) closeMenu();
+  if (event.key === "Escape" && menuOpen.value) { closeMenu(); return; }
   if (event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey)) {
     event.preventDefault();
     openCommandPalette();
     return;
   }
   if (event.target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return;
-  if (activeView.value === "home" && event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+  if (activeView.value === "home" && !menuOpen.value && event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) {
     event.preventDefault();
     homePortal.value?.focusSearch();
   }
@@ -2637,41 +2708,62 @@ function handleMenuKeydown(event) {
 function navigate(view) {
   setView(view);
 }
-function setView(view) {
+const browserNavigation = transport === browserTransport && !props.native;
+function routeFromHash() {
+  const [page, section] = location.hash.slice(1).split("/");
+  const view = navItems.some(item => item.key === page) ? page : "home";
+  return { view, section: settingsSections.some(item => item.key === section) ? section : "runtime" };
+}
+function saveRoute(view) {
+  if (!browserNavigation) return;
+  const hash = view === "settings" ? `#settings/${settingsSection.value}` : `#${view}`;
+  if (location.hash !== hash) window.history.pushState(null, "", hash);
+}
+function restoreRoute() {
+  const { view, section } = routeFromHash();
+  if (view === "settings") settingsSection.value = section;
+  if (view !== activeView.value) setView(view, false);
+  else if (view === "settings" && section === "protection") refreshDockerContainerOptions();
+}
+function openSettings(section) {
+  settingsSection.value = section;
+  if (activeView.value === "settings") {
+    saveRoute("settings");
+    if (section === "protection") refreshDockerContainerOptions();
+  } else setView("settings");
+}
+function setView(view, push = true) {
+  if (push) saveRoute(view);
   [historyRequest, connectionRequest, processRequest, interfaceRequest].forEach((request) => request.cancel());
+  if (connectionDialog.value?.open) connectionDialog.value.close();
   requestError.value = "";
-  if (activeView.value === "history" && view !== "history" && historyChart) {
-    historyChart.dispose();
-    historyChart = null;
-  }
   if (view !== "docker") stopDockerTimer();
   if (activeView.value === "navigation") portalLoaded = false;
   activeView.value = view;
   menuOpen.value = defaultMenuOpen(view);
   emit('view', view);
+  if (browserNavigation) nextTick(() => {
+    mainPanel.value?.focus({ preventScroll: true });
+    window.scrollTo({ top: 0, behavior: "instant" });
+  });
   refreshActive();
   startViewTimer();
   if (view === "docker") startDockerTimer();
 }
 async function refreshActive() {
+  const view = activeView.value;
   try {
-  if (activeView.value === "overview" || activeView.value === "home") await refreshOverview();
-  if (activeView.value === "home") loadPortalServices();
-  if (activeView.value === "navigation") await refreshDocker(false, true);
-  if (activeView.value === "interfaces") await refreshInterfaces();
-  if (activeView.value === "history") await refreshHistory();
-  if (activeView.value === "processes") await refreshProcesses();
-  if (activeView.value === "monitor") {
-    await refreshSettings();
-    await refreshUploadDiagnostic();
-  }
-  if (activeView.value === "settings") await refreshSettings();
-  if (activeView.value === "ai") {
-    await refreshAiSettings();
-    await refreshAgentTools();
-  }
-  if (activeView.value === "system") await refreshSystem();
-  if (activeView.value === "docker") await refreshDocker();
+    if (view === "home") await Promise.all([refreshOverview(), loadPortalServices()]);
+    if (view === "overview") await refreshOverview();
+    if (view === "navigation") await refreshDocker(false, true);
+    if (view === "interfaces") await refreshInterfaces();
+    if (view === "history") await refreshHistory();
+    if (view === "processes") await refreshProcesses();
+    if (view === "monitor") await Promise.all([refreshSettings(), refreshUploadDiagnostic()]);
+    if (view === "settings") await refreshSettings();
+    if (view === "ai") await Promise.all([refreshAiSettings(), refreshAgentTools()]);
+    if (view === "system") await refreshSystem();
+    if (view === "docker") await refreshDocker();
   } catch (error) { console.warn("refresh failed", error); }
 }
 function startViewTimer() {
@@ -2701,6 +2793,11 @@ function toggleTheme() {
 }
 function openConnections(options = {}) {
   Object.assign(connFilters, connectionDefaults(options));
+  connectionPaused.value = false;
+  connections.value = [];
+  connPagination.value = { total: 0, page: 1, pages: 1 };
+  connectionError.value = "";
+  if (!snapshot.value && !interfaceRequest.busy) refreshInterfaces().catch(error => console.warn("load interface options failed", error));
   connOffset.value = 0;
   if (!connectionDialog.value.open) connectionDialog.value.showModal();
   refreshConnections();
@@ -2708,19 +2805,23 @@ function openConnections(options = {}) {
 }
 function openWanConnections() {
   const mode = connectionSummary.value.source === "conntrack" ? "conntrack" : "capture";
-  Object.assign(connFilters, connectionDefaults({ mode, scope: "wan" }));
-  connOffset.value = 0;
-  if (!connectionDialog.value.open) connectionDialog.value.showModal();
-  refreshConnections();
-  startConnectionTimer();
+  openConnections({ mode, scope: "wan" });
+}
+function toggleConnectionRefresh() {
+  connectionPaused.value = !connectionPaused.value;
+  if (connectionPaused.value) connectionTimer?.stop();
+  else { refreshConnections(); startConnectionTimer(); }
 }
 function resetConnectionFilters() { Object.assign(connFilters, connectionDefaults()); refreshConnections(true); }
 function startConnectionTimer() {
   connectionTimer?.stop();
-  connectionTimer = createPollLoop(() => connectionRequest.busy ? undefined : refreshConnections(false), 5000, { shouldRun: () => !disposed && !transport.hidden() && connectionDialog.value?.open });
+  if (connectionPaused.value) return;
+  connectionTimer = createPollLoop(() => connectionRequest.busy || connectionDebounce ? undefined : refreshConnections(false), 5000, { shouldRun: () => !disposed && !transport.hidden() && connectionDialog.value?.open });
   connectionTimer.start();
 }
 function stopConnectionTimer() {
+  clearTimeout(connectionDebounce);
+  connectionDebounce = null;
   connectionTimer?.stop();
   connectionRequest.cancel();
   connectionTimer = null;
@@ -2750,7 +2851,9 @@ async function resetProtection(rule) {
 async function clearTrafficHistory() {
   if (!await confirmAction("清除全部网卡和进程流量历史？此操作不可撤销。规则、通知渠道、AI 对话和告警证据会保留。")) return;
   await api("/api/history/clear", { method: "POST" });
-  historyData.value = { buckets: [], totals: {} };
+  historyData.value = null;
+  historyError.value = "";
+  historyUpdatedAt.value = null;
   showToast("流量历史已清理，配置已保留");
 }
 async function saveRuntime() {
@@ -2760,7 +2863,7 @@ async function saveAiSettings() {
   return saveSettingsGroup('ai', () => api('/api/settings/ai', {
     localError: true, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
       enabled: Boolean(aiForm.enabled), provider: aiForm.provider || 'openai', baseUrl: String(aiForm.baseUrl || '').trim(),
-      apiKey: aiForm.apiKey, model: String(aiForm.model || '').trim(), timeoutSeconds: clampNumber(aiForm.timeoutSeconds, 5, 180, 60),
+      apiKey: aiForm.clearApiKey ? "" : aiForm.apiKey, clearApiKey: aiForm.clearApiKey, model: String(aiForm.model || '').trim(), timeoutSeconds: clampNumber(aiForm.timeoutSeconds, 5, 180, 60),
       maxTokens: clampNumber(aiForm.maxTokens, 128, 393216, 1200), systemPrompt: aiForm.systemPrompt,
     }),
   }));
@@ -2854,7 +2957,7 @@ async function saveContainerRules() {
   return saveSettingsGroup('protection', () => api('/api/settings/container-protection', { localError: true, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(rulesPayloadWithRevision(containerRules.value.map(protectionRulePayload), settingsDrafts.revision('protection'))) }), validateContainerRules(containerRules.value));
 }
 async function saveChannels() {
-  return saveSettingsGroup('channels', () => api('/api/settings/channels', { localError: true, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ channels: channels.value }) }), validateChannels(channels.value));
+  return saveSettingsGroup('channels', () => api('/api/settings/channels', { localError: true, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(channelsPayload(channels.value, settingsDrafts.revision('channels'))) }), validateChannels(channels.value));
 }
 async function testChannel(channelId) {
   if (testingChannel.value) return;
@@ -3064,19 +3167,24 @@ watch(theme, (value) => {
   transport.themeChanged?.(value);
   document.documentElement.dataset.theme = value;
   localStorage.setItem("ntl-theme", value);
-  nextTick(renderHistoryChart);
 }, { immediate: true });
 watch(() => props.themeMode, value => { if (value === 'dark' || value === 'light') theme.value = value; });
 
+if (browserNavigation && location.hash) {
+  const { view, section } = routeFromHash();
+  activeView.value = view;
+  settingsSection.value = section;
+  menuOpen.value = defaultMenuOpen(view);
+}
 onMounted(async () => {
   window.addEventListener("keydown", handleMenuKeydown);
   phoneMenu.addEventListener("change", syncMenuToViewport);
-  await refreshOverview();
-  if (!disposed && activeView.value !== 'overview') await refreshActive();
+  if (browserNavigation) window.addEventListener("hashchange", restoreRoute);
+  const needsOverview = !["overview", "home"].includes(activeView.value);
+  await Promise.all([refreshActive(), needsOverview && refreshOverview()]);
   if (disposed) return;
   startViewTimer();
   document.addEventListener("visibilitychange", handleVisibility);
-  window.addEventListener("resize", handleResize);
 });
 onUnmounted(() => {
   disposed = true;
@@ -3087,19 +3195,22 @@ onUnmounted(() => {
   stopAgentThinking();
   window.clearTimeout(showToast.timer);
   if (connectionDebounce) clearTimeout(connectionDebounce);
-  window.removeEventListener("resize", handleResize);
+  if (browserNavigation) window.removeEventListener("hashchange", restoreRoute);
   phoneMenu.removeEventListener("change", syncMenuToViewport);
-  historyChart?.dispose();
+  overviewRequest.cancel();
 });
 function handleVisibility() {
   if (transport.hidden()) {
+    overviewRequest.cancel();
+    clearTimeout(connectionDebounce);
+    connectionDebounce = null;
     [viewTimer, connectionTimer, dockerTimer].forEach((timer) => timer?.stop());
     [historyRequest, connectionRequest, processRequest, interfaceRequest].forEach((request) => request.cancel());
   } else {
     refreshActive();
     startViewTimer();
     if (activeView.value === "docker") startDockerTimer();
-    if (connectionDialog.value?.open) { refreshConnections(); startConnectionTimer(); }
+    if (connectionDialog.value?.open && !connectionPaused.value) { refreshConnections(); startConnectionTimer(); }
   }
 }
 </script>

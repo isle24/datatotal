@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -85,11 +86,7 @@ func (sm *SocketMapper) scanFDs(timeout time.Duration, maxLinks int) map[int]Pro
 			continue
 		}
 		pidDir := sm.procRoot + "/" + entry.Name()
-		proc := ProcInfo{
-			PID:     pid,
-			Name:    readFirstLine(pidDir + "/comm"),
-			Cmdline: readCmdline(pidDir + "/cmdline"),
-		}
+		var proc ProcInfo
 		fdDir := pidDir + "/fd"
 		fds, err := os.ReadDir(fdDir)
 		if err != nil {
@@ -107,6 +104,9 @@ func (sm *SocketMapper) scanFDs(timeout time.Duration, maxLinks int) map[int]Pro
 			if strings.HasPrefix(link, "socket:[") && strings.HasSuffix(link, "]") {
 				inodeStr := link[8 : len(link)-1]
 				if inode, err := strconv.Atoi(inodeStr); err == nil && inode > 0 {
+					if proc.PID == 0 {
+						proc = ProcInfo{PID: pid, Name: readFirstLine(pidDir + "/comm"), Cmdline: readCmdline(pidDir + "/cmdline")}
+					}
 					result[inode] = proc
 				}
 			}
@@ -647,10 +647,20 @@ func readFirstLine(path string) string {
 	return "unknown"
 }
 
+var privateCommand = regexp.MustCompile(`(?i)(?:pass(?:word|wd)?|token|secret|api[-_]?key|authorization|credential|access[-_]?key|bearer)(?:[\s=:]|$)|://[^\s/]*@|(?:^|\s)-(?:u|p)\s*\S+:\S+`)
+
 func readCmdline(path string) string {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return ""
 	}
-	return strings.ReplaceAll(string(data), "\x00", " ")
+	command := strings.TrimSpace(strings.ReplaceAll(string(data), "\x00", " "))
+	if privateCommand.MatchString(command) {
+		return "[redacted]"
+	}
+	if len(command) > 240 {
+		text := []rune(command)
+		command = string(text[:min(240, len(text))])
+	}
+	return command
 }

@@ -66,20 +66,32 @@ for arch in amd64 arm64; do
   if [[ "${DRY_RUN}" != "1" ]] && ! docker_exec "${docker_cmd[@]}" image inspect "${local_tag}" >/dev/null 2>&1; then
     echo "Missing local image: ${local_tag}" >&2
     echo "Build it first, for example:" >&2
-    echo "  docker --context ${CONTEXT} buildx build --platform linux/${arch} --load -t ${local_tag} -t ${IMAGE}:latest-${arch} -t ${IMAGE}:${arch} ." >&2
+    echo "  docker --context ${CONTEXT} buildx build --platform linux/${arch} --load -t ${local_tag} ." >&2
     exit 1
+  fi
+  if [[ "${DRY_RUN}" != "1" ]]; then
+    platform="$(docker_exec "${docker_cmd[@]}" image inspect --format '{{.Os}}/{{.Architecture}}' "${local_tag}")"
+    if [[ "${platform}" != "linux/${arch}" ]]; then
+      echo "Unexpected platform for ${local_tag}: ${platform}" >&2
+      exit 1
+    fi
   fi
 done
 
 for arch in amd64 arm64; do
   run "${docker_cmd[@]}" push "${IMAGE}:${VERSION}-${arch}"
-  run "${docker_cmd[@]}" push "${IMAGE}:latest-${arch}"
-  run "${docker_cmd[@]}" push "${IMAGE}:${arch}"
 done
 
 run "${docker_cmd[@]}" buildx imagetools create \
   --tag "${IMAGE}:${VERSION}" \
   "${IMAGE}:${VERSION}-amd64" "${IMAGE}:${VERSION}-arm64"
+# Derive moving tags only from this release, never stale local aliases.
+for arch in amd64 arm64; do
+  for alias_tag in "latest-${arch}" "${arch}"; do
+    run "${docker_cmd[@]}" tag "${IMAGE}:${VERSION}-${arch}" "${IMAGE}:${alias_tag}"
+    run "${docker_cmd[@]}" push "${IMAGE}:${alias_tag}"
+  done
+done
 run "${docker_cmd[@]}" buildx imagetools create \
   --tag "${IMAGE}:latest" \
   "${IMAGE}:${VERSION}-amd64" "${IMAGE}:${VERSION}-arm64"

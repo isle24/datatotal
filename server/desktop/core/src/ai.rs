@@ -428,10 +428,11 @@ impl AiService {
         let mut snapshot = self.monitor.snapshot(scope.processes);
         snapshot.host.clear();
         snapshot.interfaces.retain(|n| n.name == scope.interface);
-        snapshot
-            .processes
-            .sort_by(|a, b| b.cpu_percent.total_cmp(&a.cpu_percent));
-        snapshot.processes.truncate(30);
+        if scope.processes {
+            let rows = std::sync::Arc::make_mut(&mut snapshot.processes);
+            rows.sort_by(|a, b| b.cpu_percent.total_cmp(&a.cpu_percent));
+            rows.truncate(30);
+        }
         let bucket = (span / 240 / 60 + 1).max(1) * 60;
         let db = self.monitor.store.lock().unwrap();
         let history = db.history(scope.start, scope.end, &scope.interface, bucket)?;

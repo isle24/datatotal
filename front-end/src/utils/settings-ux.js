@@ -30,6 +30,9 @@ export function rulesPayloadWithRevision(rules, revision) {
 }
 
 export function settingsSaveError(error, group, fallback = error?.message || '请求失败') {
+  if (error?.status === 409 && group === 'channels') {
+    return '服务器上的通知渠道已变化，当前草稿已保留。请重新加载当前分区后再检查并修改。';
+  }
   if (error?.status === 409 && ['monitor', 'protection'].includes(group)) {
     return '服务器上的规则已变化，当前草稿已保留。请重新加载当前分区后再检查并修改。';
   }
@@ -81,15 +84,31 @@ export function validateTimeRange(start, end) {
   return "";
 }
 
+export function channelsPayload(channels, revision) {
+  const payload = {
+    channels: channels.map(({ urlHost, urlConfigured, tokenConfigured, clearUrl, clearToken, ...channel }) => ({
+      ...channel, url: clearUrl ? "" : (channel.url || "").trim(), token: clearToken ? "" : (channel.token || "").trim(),
+    })),
+  };
+  if (revision) {
+    payload.expectedRevision = revision;
+    payload.clearUrls = channels.filter(c => c.clearUrl).map(c => c.id);
+    payload.clearTokens = channels.filter(c => c.clearToken).map(c => c.id);
+  }
+  return payload;
+}
+
 export function validateChannels(channels) {
   for (const channel of channels) {
     const prefix = `「${channel.name || '通知渠道'}」`;
-    if (channel.url) {
+    const hasUrl = !channel.clearUrl && (channel.url?.trim() || channel.urlConfigured);
+    const hasToken = !channel.clearToken && (channel.token?.trim() || channel.tokenConfigured);
+    if (channel.url?.trim() && !channel.clearUrl) {
       try { if (!['http:', 'https:'].includes(new URL(channel.url).protocol)) return prefix + '通知地址必须使用 HTTP 或 HTTPS'; }
       catch { return prefix + '请输入完整有效的通知地址'; }
     }
-    if (channel.enabled && channel.type === 'webhook' && !channel.url) return prefix + '请填写 Webhook 通知地址';
-    if (channel.enabled && channel.type !== 'webhook' && !channel.url && !channel.token?.trim()) return prefix + `请填写${channel.type === 'iyuu' ? ' IYUU Token' : ' MeoW 昵称'}`;
+    if (channel.enabled && channel.type === 'webhook' && !hasUrl) return prefix + '请填写 Webhook 通知地址';
+    if (channel.enabled && channel.type !== 'webhook' && !hasUrl && !hasToken) return prefix + `请填写${channel.type === 'iyuu' ? ' IYUU Token' : ' MeoW 昵称'}`;
   }
   return '';
 }

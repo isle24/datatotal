@@ -22,7 +22,7 @@
       <div class="dn-section-title">
         <h3>公网实时趋势</h3>
         <span :class="['dn-live', { stale: !fresh }]"
-          ><i></i>{{ fresh ? "正在采集" : "等待数据" }}</span
+          ><i></i>{{ status }}</span
         >
       </div>
       <TrafficChart :points="points" :dark="theme === 'dark'" label="公网实时上下行速率" />
@@ -96,7 +96,7 @@ import {
   Bell,
   ShieldCheck,
 } from "@lucide/vue";
-import TrafficChart from "./TrafficChart.vue";
+import { TrafficChart } from "../components/async-views.js";
 import TrafficOverviewHero from "../components/TrafficOverviewHero.vue";
 import SpotlightCard from "../components/SpotlightCard.vue";
 defineProps({

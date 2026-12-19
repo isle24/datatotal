@@ -114,13 +114,19 @@ class MemorySettingsDB:
         return value
 
 
+def test_all_compose_templates_require_a_password_from_the_deployment_environment():
+    for path in ROOT.glob("docker-compose*.yml"):
+        service = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]["nas-traffic-lens"]
+        assert service["environment"]["DASHBOARD_PASSWORD"].startswith("${DASHBOARD_PASSWORD:?")
+
+
 def test_compose_files_only_expose_bootstrap_environment():
     for name in ("docker-compose.yml", "docker-compose.nas.yml"):
         service = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))["services"]["nas-traffic-lens"]
 
         assert service["environment"] == {
             "APP_PORT": "8088",
-            "DASHBOARD_PASSWORD": "123456",
+            "DASHBOARD_PASSWORD": "${DASHBOARD_PASSWORD:?请在部署环境设置 DASHBOARD_PASSWORD}",
         }
         assert "./data:/data" in service["volumes"]
         assert "./logs:/logs" in service["volumes"]

@@ -1,5 +1,10 @@
 .DS_Store
 .venv/
+.env
+.env.*
+!.env.example
+__pycache__/
+.pytest_cache/
 .idea/
 data/
 logs/

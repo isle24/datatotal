@@ -51,7 +51,8 @@ test("home page is a clean portal launcher with services and search", () => {
   assert.match(source, /function portalAddress\(url\)/);
   assert.match(portal, /class="portal-search"/);
   assert.match(portal, /ref="searchInput"/);
-  assert.match(portal, /@keydown\.enter\.prevent/);
+  assert.match(portal, /@keydown\.enter="submit"/);
+  assert.match(portal, /event\.isComposing .*return/);
   assert.match(portal, /class="portal-services"/);
   assert.match(portal, /v-for="entry in services"/);
   assert.match(source, /@open-service="openPortalService"/);

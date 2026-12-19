@@ -41,11 +41,11 @@ impl Monitor {
     pub fn snapshot(&self, processes: bool) -> Snapshot {
         if processes {
             self.process_until
-                .store(chrono::Utc::now().timestamp() + 8, Ordering::Relaxed);
+                .store(crate::unix_seconds() + 8, Ordering::Relaxed);
         }
         let mut result = self.snapshot.lock().unwrap().clone();
-        if !processes {
-            result.processes.clear();
+        if !processes && !result.processes.is_empty() {
+            result.processes = Arc::default();
         }
         result
     }
@@ -75,6 +75,12 @@ impl Monitor {
         let mut last_prune = 0;
         let mut generation = 0;
         system.refresh_cpu_usage();
+        let os = System::long_os_version().unwrap_or_default();
+        let cpu_name = system
+            .cpus()
+            .first()
+            .map(|c| c.brand().to_string())
+            .unwrap_or_default();
         loop {
             let current = self.history_generation.load(Ordering::SeqCst);
             if current != generation {
@@ -82,7 +88,7 @@ impl Monitor {
                 meter = NetworkMeter::default();
                 generation = current;
             }
-            let now = chrono::Utc::now().timestamp();
+            let now = crate::unix_seconds();
             networks.refresh(true);
             system.refresh_cpu_usage();
             system.refresh_memory();
@@ -192,19 +198,15 @@ impl Monitor {
             *self.snapshot.lock().unwrap() = Snapshot {
                 timestamp: now,
                 host: System::host_name().unwrap_or_else(|| "本机".into()),
-                os: System::long_os_version().unwrap_or_default(),
-                cpu_name: system
-                    .cpus()
-                    .first()
-                    .map(|c| c.brand().to_string())
-                    .unwrap_or_default(),
+                os: os.clone(),
+                cpu_name: cpu_name.clone(),
                 cpu_percent: system.global_cpu_usage(),
                 cpu_count: system.cpus().len(),
                 memory_bytes: system.used_memory(),
                 total_memory_bytes: system.total_memory(),
                 uptime: System::uptime(),
                 interfaces,
-                processes: rows,
+                processes: Arc::new(rows),
                 process_count: count,
                 processes_at: last_process,
                 disks: disks

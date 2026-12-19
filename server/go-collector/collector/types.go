@@ -318,4 +318,5 @@ type SnapshotResponse struct {
 	Connections       []ConnectionEntry         `json:"connections,omitempty"`
 	Processes         []ProcessEntry            `json:"processes,omitempty"`
 	CaptureInterfaces []string                  `json:"captureInterfaces"`
+	CaptureReady      bool                      `json:"captureReady"`
 }

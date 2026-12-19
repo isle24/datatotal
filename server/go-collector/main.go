@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nas-traffic-lens/go-collector/collector"
@@ -43,14 +44,14 @@ func main() {
 	flag.Parse()
 
 	portNum := envInt("GO_COLLECTOR_PORT", *listenPort)
-	sampleSec := envFloat("SAMPLE_SECONDS", *sampleSecondsF)
+	sampleSec := max(0.5, envFloat("SAMPLE_SECONDS", *sampleSecondsF))
 	ifaceStr := envStr("CAPTURE_INTERFACES", *captureIFacesF)
 	maxEPS := envInt("CAPTURE_MAX_EVENTS_PER_SECOND", *maxEventsPerSecF)
 	bsr := envInt("CAPTURE_SAMPLE_RATE", *baseSampleRateF)
 	msr := envInt("CAPTURE_MAX_SAMPLE_RATE", *maxSampleRateF)
 	ds := envBool("CAPTURE_DYNAMIC_SAMPLE", *dynamicSampleF)
-	sr := envInt("SOCKET_REFRESH_SECONDS", *sockRefreshSecF)
-	crs := envInt("CONNTRACK_REFRESH_SECONDS", *ctRefreshSecF)
+	sr := max(1, envInt("SOCKET_REFRESH_SECONDS", *sockRefreshSecF))
+	crs := max(1, envInt("CONNTRACK_REFRESH_SECONDS", *ctRefreshSecF))
 	cml := envInt("CONNTRACK_MAX_LINES", *ctMaxLinesF)
 	prs := envInt("PROCESS_RECENT_SECONDS", *procRecentSecF)
 	mct := envInt("MAX_CONNECTION_TRACKED", *maxConnF)
@@ -123,11 +124,17 @@ func main() {
 		}
 	}()
 
-	// background: conntrack refresh
+	// Share one scan per interval across sampling, diagnostics and all clients.
+	var conntrack atomic.Pointer[collector.ConntrackSummary]
+	refreshConntrack := func() {
+		summary := ctReader.ReadSummary(cml, time.Second)
+		conntrack.Store(&summary)
+	}
+	refreshConntrack()
 	go func() {
 		for {
-			_ = ctReader.ReadSummary(cml, 1*time.Second)
 			time.Sleep(time.Duration(crs) * time.Second)
+			refreshConntrack()
 		}
 	}()
 
@@ -189,8 +196,9 @@ func main() {
 			Interfaces:        ifaces,
 			Rates:             rates,
 			ConnectionSummary: agg.ConnectionCounts(120, ifaceNames),
-			ConntrackSummary:  ctReader.ReadSummary(cml, 1*time.Second),
+			ConntrackSummary:  *conntrack.Load(),
 			CaptureInterfaces: captureList,
+			CaptureReady:      captureEng.Ready(),
 			Stage: collector.StageResponse{
 				Active:     stageActive,
 				StartedAt:  stageStartedAt,
@@ -295,7 +303,7 @@ func main() {
 			Timestamp: float64(time.Now().UnixNano()) / 1e9,
 			Capture:   dcap,
 			Caches:    dcache,
-			Conntrack: ctReader.ReadSummary(cml, 1*time.Second),
+			Conntrack: *conntrack.Load(),
 			Memory:    collector.MemoryDiagnostics{RSSBytes: int64(ms.Alloc), VMSBytes: int64(ms.Sys)},
 		})
 	})
@@ -319,8 +327,13 @@ func main() {
 		writeJSON(w, map[string]interface{}{"ok": true})
 	})
 
+	mux.HandleFunc("/api/stage/resume", func(w http.ResponseWriter, r *http.Request) {
+		agg.ResumeStage()
+		writeJSON(w, map[string]interface{}{"ok": true})
+	})
+
 	mux.HandleFunc("/api/stage/reset", func(w http.ResponseWriter, r *http.Request) {
-		agg.ResetStage(true)
+		agg.ResetStage(r.URL.Query().Get("active") != "false")
 		writeJSON(w, map[string]interface{}{"ok": true})
 	})
 
@@ -345,7 +358,12 @@ func collectorHTTPServer(port int, handler http.Handler) *http.Server {
 		IdleTimeout:       30 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			method := http.MethodGet
-			if r.URL.Path == "/api/stage/start" || r.URL.Path == "/api/stage/stop" || r.URL.Path == "/api/stage/reset" {
+			switch r.URL.Path {
+			case "/api/stage/start", "/api/stage/stop", "/api/stage/resume", "/api/stage/reset":
+				if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+					http.Error(w, "internal requests only", http.StatusForbidden)
+					return
+				}
 				method = http.MethodPost
 			}
 			if r.Method != method {

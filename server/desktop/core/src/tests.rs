@@ -15,7 +15,12 @@ fn first_sample_and_resets_do_not_create_traffic() {
 fn history_cleanup_keeps_profiles_and_settings() {
     let mut db = crate::storage::Store::open_in_memory().unwrap();
     let profile = db
-        .save_profile(None, "Test NAS", "http://127.0.0.1:8088")
+        .save_profile(
+            None,
+            "Test NAS",
+            "http://127.0.0.1:8088",
+            |_| unreachable!(),
+        )
         .unwrap();
     db.set_setting("closeToTray", &serde_json::json!(true))
         .unwrap();
@@ -29,6 +34,39 @@ fn history_cleanup_keeps_profiles_and_settings() {
         db.setting("closeToTray").unwrap(),
         Some(serde_json::json!(true))
     );
+}
+
+#[test]
+fn only_a_valid_change_of_nas_address_requires_forgetting_credentials() {
+    let mut db = crate::storage::Store::open_in_memory().unwrap();
+    let first = db
+        .save_profile(None, "Home", "https://nas.test", |_| unreachable!())
+        .unwrap();
+    let id = Some(first.id.as_str());
+    let renamed = db
+        .save_profile(id, "Office", "https://NAS.test:443/", |_| unreachable!())
+        .unwrap();
+    assert_eq!(renamed.name, "Office");
+    assert!(db
+        .save_profile(id, " ", "https://new.test", |_| unreachable!())
+        .is_err());
+    assert!(db
+        .save_profile(id, "NAS", "bad", |_| unreachable!())
+        .is_err());
+    assert!(db
+        .save_profile(id, "NAS", "https://new.test", |_| Err(
+            "keyring unavailable".into()
+        ))
+        .is_err());
+    assert_eq!(db.profile(&first.id).unwrap().url, first.url);
+    let mut forgotten = false;
+    db.save_profile(id, "NAS", "https://new.test", |target| {
+        assert_eq!(target, first.id);
+        forgotten = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(forgotten);
 }
 
 #[test]

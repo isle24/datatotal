@@ -28,3 +28,16 @@ func TestStageMutationRequiresPost(t *testing.T) {
 		t.Fatal("POST should reach the stage handler")
 	}
 }
+
+func TestInternalCollectorRejectsBrowserWrites(t *testing.T) {
+	handler := collectorHTTPServer(18088, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("browser must not have direct write access to the collector")
+	})).Handler
+	req := httptest.NewRequest("POST", "/api/stage/start", nil)
+	req.Header.Set("Origin", "https://unrelated.example")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("status = %d", response.Code)
+	}
+}

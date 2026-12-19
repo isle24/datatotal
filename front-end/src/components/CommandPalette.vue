@@ -1,5 +1,5 @@
 <template>
-  <dialog ref="dialog" class="command-palette glass-surface" aria-label="全局搜索" @close="query = ''" @click.self="dismissBackdrop">
+  <dialog ref="dialog" class="command-palette glass-surface" aria-label="全局搜索" @close="query = ''; emit('closed')" @click.self="dismissBackdrop">
     <div class="command-head">
       <Search :size="19" aria-hidden="true" />
       <input
@@ -39,13 +39,14 @@ import { computed, nextTick, ref, useId, watch } from "vue";
 import { Search } from "@lucide/vue";
 
 const props = defineProps({ items: { type: Array, required: true }, busy: Boolean });
-const emit = defineEmits(["select"]);
+const emit = defineEmits(["select", "closed"]);
 const listId = `commands-${useId()}`;
 const dialog = ref(null);
 const query = ref("");
 const active = ref(0);
 const results = computed(() => {
   const keyword = query.value.trim().toLowerCase();
+  if (!keyword) return props.items.slice(0, 40);
   return props.items.filter(item => `${item.label} ${item.detail || ""} ${item.searchText || ""} ${item.kind}`.toLowerCase().includes(keyword)).slice(0, 40);
 });
 watch(query, () => { active.value = 0; });

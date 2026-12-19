@@ -19,6 +19,8 @@
 
 ## 2. 部署
 
+部署前在 NAS 项目中设置非空的 `DASHBOARD_PASSWORD` 环境变量。Bash 终端的隐藏输入方法参见[快速部署](../README.md#快速部署)。升级使用原有部署目录，保留密码、端口、数据卷和设备映射。
+
 ### 2.1 极空间（ZOS）
 
 ```bash
@@ -61,7 +63,7 @@ docker compose up -d
 ```yaml
 services:
   nas-traffic-lens:
-    image: isle204/nas-traffic-lens:2026.10.07-7   # 多架构：amd64 + arm64
+    image: isle204/nas-traffic-lens:2026.12.19-1   # 多架构：amd64 + arm64
     container_name: nas-traffic-lens
     restart: unless-stopped
     network_mode: host      # 抓包与连接归因需要宿主机网络
@@ -69,7 +71,7 @@ services:
     privileged: true        # /dev/dri、PMU、温度与 MPP 需要
     environment:
       APP_PORT: '8088'
-      DASHBOARD_PASSWORD: <改成你自己的密码>
+      DASHBOARD_PASSWORD: "${DASHBOARD_PASSWORD:?请在部署环境设置 DASHBOARD_PASSWORD}"
       TZ: Asia/Shanghai
     volumes:
       - <数据目录>/data:/data

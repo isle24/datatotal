@@ -101,6 +101,7 @@ fn main() {
             navigation::set_nas_layout,
             controllers::local_snapshot,
             controllers::local_history,
+            controllers::export_history_csv,
             controllers::desktop_config,
             controllers::set_preference,
             controllers::clear_local_history,

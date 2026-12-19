@@ -47,8 +47,12 @@ fn navigation_rejects_unsafe_data_and_missing_updates() {
 #[test]
 fn layout_is_scoped_to_existing_profile() {
     let mut store = Store::open_in_memory().unwrap();
-    let a = store.save_profile(None, "A", "http://nas-a").unwrap();
-    let b = store.save_profile(None, "B", "http://nas-b").unwrap();
+    let a = store
+        .save_profile(None, "A", "http://nas-a", |_| unreachable!())
+        .unwrap();
+    let b = store
+        .save_profile(None, "B", "http://nas-b", |_| unreachable!())
+        .unwrap();
     store.set_nas_layout(&a.id, "web").unwrap();
     assert_eq!(store.nas_layout(&a.id).unwrap(), "web");
     assert_eq!(store.nas_layout(&b.id).unwrap(), "native");

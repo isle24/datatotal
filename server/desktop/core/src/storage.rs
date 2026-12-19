@@ -51,7 +51,13 @@ impl Store {
             PRAGMA user_version=3;").map_err(|e| e.to_string())?;
         Ok(Self { conn })
     }
-    pub fn save_profile(&mut self, id: Option<&str>, name: &str, address: &str) -> Result<Profile> {
+    pub fn save_profile(
+        &mut self,
+        id: Option<&str>,
+        name: &str,
+        address: &str,
+        on_address_change: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<Profile> {
         let url = crate::nas::endpoint(address)?.to_string();
         let name = name.trim();
         if name.is_empty() || name.len() > 120 {
@@ -59,7 +65,9 @@ impl Store {
         }
         let id = match id {
             Some(id) => {
-                self.profile(id)?;
+                if self.profile(id)?.url != url {
+                    on_address_change(id)?;
+                }
                 id.to_owned()
             }
             None => {

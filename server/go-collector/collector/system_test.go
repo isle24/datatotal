@@ -50,3 +50,21 @@ func TestConntrackReadConnectionsFiltersWanScope(t *testing.T) {
 		t.Fatalf("Scope = %q, want wan", rows[0].Scope)
 	}
 }
+
+func TestPrivateCommandArgumentsNeverBecomeProcessKeys(t *testing.T) {
+	path := t.TempDir() + "/cmdline"
+	for _, command := range []string{"client\x00--password\x00example", "client --api-key=value", "curl https://user:value@server/", "client --access_token=value"} {
+		if err := os.WriteFile(path, []byte(command), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if readCmdline(path) != "[redacted]" {
+			t.Fatal("private arguments not masked")
+		}
+	}
+	if err := os.WriteFile(path, []byte("demo\x00--port\x001234\x00"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if readCmdline(path) != "demo --port 1234" {
+		t.Fatal("normal arguments should be searchable")
+	}
+}
